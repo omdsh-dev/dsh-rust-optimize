@@ -4,6 +4,18 @@
 
 本文件记录 `dsh-rust-optimize` 的所有重要版本变更。
 
+## [Unreleased]
+
+### 新增
+- **进程内 ripgrep `glob` / `grep` 加速（`dsh-rust-optimize/search-tools`，契约 `v5`）**：内嵌 ripgrep 官方 `ignore` + `grep-regex` + `grep-searcher` crate，通过全局 `tools/execute` 拦截无缝覆盖 Host Plane（`sdk` / `headless`）、Preset Plane（`sdk-preset` / `web` / `desktop`，含 `standard` 与 `ptc`）、Direct 与 PTC 调用，远程 `execHost` 透传上游。在严格保持 1:1 行为一致的前提下，8 并发 Rollout 峰值总 RSS 直降 37.0%、单 Worker 峰值 V8 堆直降 63.9%。
+- **堆外非阻塞输出收集器（`dsh-rust-optimize/subprocess`）**：无侵入包装 `ctx.subprocess.spawn()`（100% 保留上游 systemd-run / Windows Job / PTY 进程树管控），用堆外固定环形缓冲 + 后台聚合批量异步写 spill 替代同步阻塞 `fs.writeSync`，32 MiB stdout 刷屏场景下事件循环最大抖动直降 66.8%。
+- **堆外并行 BFS `@file` 自动补全（`dsh-rust-optimize/file-reference`）**：无侵入包装 `ctx.fileReferences.list`，按层并行 Rayon BFS + 堆外预小写索引，1:1 复现上游精确打分与 UTF-16 tie-break，2 万文件仓库 V8 常驻直降 97.5%、单次敲键排序提速 6.94×。
+- **进程内工作区文件搜索（`dsh-rust-optimize/workspace-files`）**：无侵入包装 `ctx.workspaceFiles.search`，消除 `rg` 子进程起停（含超 `maxEntries` 时的二次单线程 `--sort=path` 重启）与 JS 祖先目录重复扫描，实测提速 1.56×–2.18×。
+- **Linux cgroup v1/v2 配额感知与 Rollout 低占用预设**：自动读取 `/sys/fs/cgroup/cpu.max` 与 `cpu.cfs_quota_us`，新增 `DSH_RUST_OPTIMIZE_PROFILE=rollout`（`1` Tokio worker / `2` blocking / `1..2` 计算线程）、`nativeRuntimeProfile()` 诊断接口、单线程零创建快速路径及大操作（`>= 4 MiB`）后自动节流 `malloc_trim(0)`。
+
+### 修复
+- 修复 `scripts/build-native.mjs` 本地重编译 `.node` 时原地 `copyFileSync` 覆盖旧 inode 的问题，改为临时文件原子 `renameSync`，避免 macOS arm64 触发 XNU vnode 签名失效（`SIGKILL`）。
+
 ## [0.3.1] - 2026-12-20
 
 ### 变更

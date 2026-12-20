@@ -1,6 +1,7 @@
 /**
- * `dsh-rust-optimize` — Rust N-API v3 acceleration engine and drop-in DSH
- * session optimization plugins (`projcache`, `persistence`, `query`, `history`).
+ * `dsh-rust-optimize` — Rust N-API acceleration engine (contract v5) and drop-in
+ * DSH optimization plugins (`projcache`, `persistence`, `query`, `history`,
+ * `search-tools`, `subprocess`, `file-reference`, `workspace-files`).
  *
  * @module dsh-rust-optimize
  */
@@ -41,6 +42,44 @@ export {
   hasOpenFrameIndex,
   type FrameRow,
 } from "./frames.ts";
+export {
+  DEFAULT_RAW_OUTPUT_MAX_BYTES,
+  DEFAULT_STDERR_MAX_BYTES,
+  apply as applySearchTools,
+  executeNativeGlob,
+  executeNativeGrep,
+  toWorkdirRelative,
+  tryParseGlobArgs,
+  tryParseGrepArgs,
+  type SearchToolsConfig,
+} from "./search-tools.ts";
+export {
+  NativeCollectedStreamAdapter,
+  apply as applySubprocessOptimize,
+  spawnWithNativeCollector,
+  type SubprocessOptimizeConfig,
+} from "./subprocess.ts";
+export {
+  DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES,
+  DEFAULT_FILE_SEARCH_MAX_ENTRIES,
+  DEFAULT_FILE_SEARCH_MAX_RESULTS,
+  NativeWorkspaceFileSearch,
+  apply as applyFileReferenceOptimize,
+  type FileReferenceCandidate,
+  type FileReferenceOptimizeConfig,
+} from "./file-reference.ts";
+export {
+  DEFAULT_WORKSPACE_SEARCH_MAX_ENTRIES,
+  DEFAULT_WORKSPACE_SEARCH_MAX_RESULTS,
+  DEFAULT_WORKSPACE_SEARCH_TIMEOUT_MS,
+  apply as applyWorkspaceFilesOptimize,
+  executeNativeWorkspaceSearch,
+  type WorkspaceFileScopeLike,
+  type WorkspaceFileSearchMatchLike,
+  type WorkspaceFileSearchRequestLike,
+  type WorkspaceFileSearchResultLike,
+  type WorkspaceFilesOptimizeConfig,
+} from "./workspace-files.ts";
 export {
   acquireNativeIndex,
   disposeState,

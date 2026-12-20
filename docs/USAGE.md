@@ -2,7 +2,7 @@
 
 English | [中文使用指南](./USAGE_ZH.md) · [README](../README.md)
 
-This guide covers installing `dsh-rust-optimize`, enabling its four Cordis plugins in your DeepSeek Harness (DSH) profile, tuning runtime flags, and using the programmatic `dsh-rust-optimize/native` API.
+This guide covers installing `dsh-rust-optimize`, enabling its eight Cordis plugins in your DeepSeek Harness (DSH) profile, tuning runtime flags (including dense sandboxed benchmark / RL rollout containers), and using the programmatic `dsh-rust-optimize/native` API.
 
 ---
 
@@ -19,7 +19,7 @@ dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize
 This single command:
 1. Verifies DSH compatibility (`engines.dsh`: `>=0.3.0-rc.1 <=0.3.0`).
 2. Downloads and verifies the prebuilt native `.node` binary during `postinstall` (no Rust toolchain needed).
-3. Automatically registers the package's built-in [`cordis.patch.yml`](../cordis.patch.yml), **activating all 4 Rust acceleration plugins (`projcache`, `persistence`, `query`, `history`) out of the box** using DSH's cross-platform `dshHomePath(...)` helper — no manual path configuration required.
+3. Automatically registers the package's built-in [`cordis.patch.yml`](../cordis.patch.yml), **activating all 8 Rust acceleration plugins (`projcache`, `persistence`, `query`, `history`, `search-tools`, `subprocess`, `file-reference`, `workspace-files`) out of the box** using DSH's cross-platform `dshHomePath(...)` helper — no manual path configuration required.
 
 > For standalone Node / monorepo consumption, install with `pnpm add github:omdsh-dev/dsh-rust-optimize`.
 
@@ -47,7 +47,7 @@ Expected output when native acceleration is loaded:
 ```js
 {
   loaded: true,
-  sig: 'dsh-rust-optimize-native:v3:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim'
+  sig: 'dsh-rust-optimize-native:v5:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim|runtime-profile|search-tools|output-collector|file-reference|workspace-search'
 }
 ```
 
@@ -67,9 +67,9 @@ pnpm test
 
 ## 2. DSH Profile Configuration (`cordis.patch.yml`)
 
-### Default Behavior: Full 4-Plugin Suite Auto-Activated
+### Default Behavior: Full 8-Plugin Suite Auto-Activated
 
-When installed via `dsh plugin --profile <name> add github:omdsh-dev/dsh-rust-optimize`, the bundled [`cordis.patch.yml`](../cordis.patch.yml) **already mounts all 4 plugins automatically** — you do **not** need to edit your profile's `cordis.patch.yml` to get the full memory & speed improvements:
+When installed via `dsh plugin --profile <name> add github:omdsh-dev/dsh-rust-optimize`, the bundled [`cordis.patch.yml`](../cordis.patch.yml) **already mounts all 8 plugins automatically** — you do **not** need to edit your profile's `cordis.patch.yml` to get the full memory & speed improvements:
 
 | Bundle Row ID | Plugin | What It Replaces / Adds |
 | --- | --- | --- |
@@ -77,8 +77,12 @@ When installed via `dsh plugin --profile <name> add github:omdsh-dev/dsh-rust-op
 | `session-persistence-rust` | `dsh-rust-optimize/persistence` | Replaces `session-persistence-jsonl` (incremental Rayon index on `session-index.next.sqlite`) |
 | `session-query-rust` | `dsh-rust-optimize/query` | Replaces `session-query-sqlite` (lazy `openAt: first-search` Rust FTS5 + 64 MiB Zstd cold cache) |
 | `session-history-rust` | `dsh-rust-optimize/history` | Adds reverse-windowed cold history, shared `zstd_frames` store, and fast cold metadata RPCs |
+| `search-tools-rust` | `dsh-rust-optimize/search-tools` | Intercepts local `glob` / `grep` via global `tools/execute` (covers Host, Preset `standard`/`ptc`, Direct & PTC) |
+| `subprocess-output-rust` | `dsh-rust-optimize/subprocess` | Wraps `ctx.subprocess.spawn` `OutputCollector` with an off-heap ring buffer + non-blocking async spill writer |
+| `file-reference-rust` | `dsh-rust-optimize/file-reference` | Wraps `ctx.fileReferences.list` with off-heap level-parallel BFS + exact 1:1 scorer |
+| `workspace-files-rust` | `dsh-rust-optimize/workspace-files` | Wraps `ctx.workspaceFiles.search` with in-process `ignore` traversal + deduplicated ancestor matching |
 
-`session-persistence-rust` and `session-history-rust` both point to `dshHomePath('session-index.next.sqlite')` and automatically share a **single ref-counted Rust SQLite connection** (`NativeSessionIndexStore`). On headless profiles without `sessionController`, `session-history-rust` stays cleanly idle.
+`session-persistence-rust` and `session-history-rust` both point to `dshHomePath('session-index.next.sqlite')` and automatically share a **single ref-counted Rust SQLite connection** (`NativeSessionIndexStore`). Optional host hooks (`history`, `file-reference`, `workspace-files`) stay silently idle on headless/SDK profiles where their target service is not mounted.
 
 ### Customizing Settings or Disabling an Individual Plugin
 
@@ -154,7 +158,7 @@ If you wire plugins manually inside a custom Cordis composition instead of insta
 
 ---
 
-## 3. Recommended Runtime Flags (Linux & High-Core Hosts)
+## 3. Recommended Runtime Flags (Linux, High-Core Hosts & RL Rollout Sandboxes)
 
 To achieve the full **-68.5% steady-state RSS** measured on large Linux deployments, pair `dsh-rust-optimize` with plain Node 24 launch settings:
 
@@ -164,7 +168,15 @@ export NODE_OPTIONS="--max-old-space-size=2048"   # replaces oversized container
 node apps/cli/lib/bin.js web                      # precompiled Node 24 ESM launch (zero tsx/esm overhead)
 ```
 
-All 6 entrypoints of `dsh-rust-optimize` are pre-bundled for plain Node.js 22/24 ESM so no TypeScript loader (`tsx`) is required at runtime.
+For **dense sandboxed Benchmark / RL Rollout fleets** (e.g. 32–256 concurrent DSH workers per host), enable the low-footprint rollout preset:
+
+```bash
+export DSH_RUST_OPTIMIZE_PROFILE=rollout          # caps Tokio to 1w/2b and Rayon/search to 1..2 threads
+export DSH_RUST_OPTIMIZE_THREADS=1                # optional: zero-spawn 1-thread glob/grep fast path for maximum worker density
+export MALLOC_ARENA_MAX=2
+```
+
+All 10 entrypoints of `dsh-rust-optimize` are pre-bundled for plain Node.js 22/24 ESM so no TypeScript loader (`tsx`) is required at runtime.
 
 ---
 
@@ -215,6 +227,41 @@ Extends upstream `@deepseek-ai/dsh-session-query-sqlite` `Config` with:
 | `buildFramesOnOpen` | `false` | Whether to eagerly build `zstd_frames` spans on first open |
 | `activation` | `"on-prompt"` | Cold-history Agent activation strategy (`"on-prompt"` or `"eager"`) |
 
+### `dsh-rust-optimize/search-tools`
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Toggle in-process Rust `glob` / `grep` interception |
+| `rawOutputMaxBytes` | `20000000` (20 MB) | Equivalent raw ripgrep stdout overflow cap |
+| `stderrMaxBytes` | `65536` (64 KiB) | Retained diagnostic stderr excerpt cap |
+| `threads` | cgroup-aware auto | Optional explicit worker thread override (`1..=16`) |
+
+### `dsh-rust-optimize/subprocess`
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Toggle off-heap `NativeOutputCollector` wrapping on `ctx.subprocess.spawn` |
+| `spillDir` | lazy `0700` tmpdir | Optional private directory override for overflow spill files |
+
+### `dsh-rust-optimize/file-reference`
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Toggle off-heap Rust `@file` indexing on `ctx.fileReferences` |
+| `maxResults` | upstream / `20` | Maximum ranked candidates returned per query |
+| `maxEntries` | upstream / `50000` | Maximum indexed files and directories per workspace |
+| `excludedDirectories` | upstream list | Directory basenames omitted from traversal |
+
+### `dsh-rust-optimize/workspace-files`
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Toggle in-process Rust `workspaceFiles.search` acceleration |
+| `maxResults` | upstream / `512` | Cap on returned matches |
+| `maxEntries` | upstream / `100000` | Cap on listed files before deterministic path-sorted prefix |
+| `timeoutMs` | upstream / `30000` | Search timeout deadline in milliseconds |
+| `threads` | cgroup-aware auto | Optional explicit worker thread override (`1..=16`) |
+
 ---
 
 ## 5. Environment Variables & Addon Resolution Order
@@ -223,7 +270,12 @@ Extends upstream `@deepseek-ai/dsh-session-query-sqlite` `Config` with:
 | --- | --- |
 | `DSH_RUST_OPTIMIZE_NATIVE_PATH` | Explicit path to a `.node` binary (checked first) |
 | `DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1` | Force pure Node.js fallback mode (also honors `DSH_SESSION_OPTIMIZE_DISABLE_NATIVE=1`) |
-| `DSH_RUST_OPTIMIZE_THREADS` | Override Rayon parallel compute threads (clamped to `1..=16`) |
+| `DSH_RUST_OPTIMIZE_THREADS` | Override Rayon & search compute threads (clamped to `1..=16`; `1` enables zero-spawn search fast path) |
+| `DSH_RUST_OPTIMIZE_PROFILE` | Set to `rollout` (or `sandbox` / `low-mem`) for minimal thread footprint (`1w / 2b / 1..2` compute) |
+| `DSH_RUST_OPTIMIZE_DISABLE_SEARCH_TOOLS=1` | Disable `dsh-rust-optimize/search-tools` while keeping other plugins active |
+| `DSH_RUST_OPTIMIZE_DISABLE_SUBPROCESS=1` | Disable `dsh-rust-optimize/subprocess` while keeping other plugins active |
+| `DSH_RUST_OPTIMIZE_DISABLE_FILE_REFERENCE=1` | Disable `dsh-rust-optimize/file-reference` while keeping other plugins active |
+| `DSH_RUST_OPTIMIZE_DISABLE_WORKSPACE_FILES=1` | Disable `dsh-rust-optimize/workspace-files` while keeping other plugins active |
 | `DSH_RUST_OPTIMIZE_SKIP_DOWNLOAD=1` | Skip prebuilt `.node` download during `postinstall` |
 | `DSH_RUST_OPTIMIZE_RELEASE_BASE_URL` | Custom mirror URL serving `dsh_rust_optimize.<platform>-<arch>.node` and `SHA256SUMS.txt` |
 | `DSH_RUST_OPTIMIZE_RELEASE_REPO` | Override GitHub `<owner>/<repo>` for prebuilt downloads (default: `omdsh-dev/dsh-rust-optimize`) |
@@ -250,6 +302,12 @@ Extends upstream `@deepseek-ai/dsh-session-query-sqlite` `Config` with:
 | `createNativeColdCache(maxBytes)` | Byte-budgeted off-heap Zstd LRU cache keyed by `(sessionId, revision)` |
 | `createNativeSessionSearchEngine()` | Off-event-loop bundled `rusqlite` FTS5 (`unicode61`) search engine (DSH schema v8) |
 | `nativeTrimAllocator()` | Linux glibc `malloc_trim(0)` wrapper (`false` on non-glibc or disabled native) |
+| `nativeRuntimeProfile()` | Report cgroup-aware `effectiveCpus`, `rolloutMode`, and active Tokio/Rayon/search thread caps |
+| `createNativeCancelToken()` | Cooperative cancellation handle (`AbortSignal` → Rust `AtomicBool`) for search/index ops |
+| `nativeGlobAsync` / `nativeGrepAsync` | In-process ripgrep-compatible `glob` & `grep` off the Node.js event loop |
+| `createNativeOutputCollector(...)` | Off-heap bounded tail ring buffer + coalesced background async spill writer |
+| `createNativeFileReferenceIndex(...)` | Off-heap level-parallel BFS `@file` index + exact 1:1 scorer |
+| `nativeWorkspaceSearchAsync(...)` | In-process workspace file + deduplicated ancestor directory search |
 
 ```ts
 import {
