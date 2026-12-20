@@ -494,4 +494,68 @@ describe("lazy session/list projection pruning", () => {
       scheduler.dispose();
     }
   });
+
+  it("returns a valid { ok: true, value: undefined } gateway envelope for offloaded forgePanel/revisit", async () => {
+    const disposers: (() => void)[] = [];
+    const bgCalls: Array<{ endpoint: string; payload: unknown }> = [];
+    const gateway = {
+      async invokeRpc(endpoint: string, payload: unknown) {
+        bgCalls.push({ endpoint, payload });
+        return { ok: true, value: undefined };
+      },
+    };
+    const services: Record<string, unknown> = {
+      typertGateway: gateway,
+      sessionPersistence: {},
+      sessions: { get: () => undefined },
+    };
+    const branch = {
+      get: (key: string) => services[key],
+      sessions: services.sessions,
+      on: () => () => {},
+      effect(fn: () => () => void) {
+        const dispose = fn();
+        disposers.push(dispose);
+        return dispose;
+      },
+    };
+    const fakeCtx = {
+      inject(deps: readonly string[], callback: (b: unknown) => void) {
+        if (deps.includes("typertGateway")) callback(branch);
+      },
+    } as unknown as Context;
+
+    applyHistory(fakeCtx, { forgeRevisitCooldownMs: 30_000 });
+    try {
+      const payload = { args: { sessionId: "session-e7c3a5cf" } };
+      const peer = { disposed: false, principal: { kind: "owner" } };
+      const signal = new AbortController().signal;
+
+      const first = await (
+        gateway.invokeRpc as (
+          endpoint: string,
+          payload: unknown,
+          signal: AbortSignal,
+          peer: unknown,
+        ) => Promise<unknown>
+      )("forgePanel/revisit", payload, signal, peer);
+      expect(first).toEqual({ ok: true, value: undefined });
+
+      const second = await (
+        gateway.invokeRpc as (
+          endpoint: string,
+          payload: unknown,
+          signal: AbortSignal,
+          peer: unknown,
+        ) => Promise<unknown>
+      )("forgePanel/revisit", payload, signal, peer);
+      expect(second).toEqual({ ok: true, value: undefined });
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(bgCalls).toHaveLength(1);
+      expect(bgCalls[0]).toEqual({ endpoint: "forgePanel/revisit", payload });
+    } finally {
+      for (const dispose of disposers) dispose();
+    }
+  });
 });

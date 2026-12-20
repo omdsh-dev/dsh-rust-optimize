@@ -289,7 +289,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           endpoint === "forgePanel/revisit" &&
           tryAsyncForgePanelRevisit(forgeRevisitScheduler, payload, peer, originalInvokeRpc)
         ) {
-          return undefined;
+          return { ok: true, value: undefined };
         }
         if (resolved.activation === "on-prompt") {
           if (endpoint === "commands/list") {
