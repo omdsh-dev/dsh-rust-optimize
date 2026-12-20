@@ -1,8 +1,19 @@
-# dsh-rust-optimize
+<div align="center">
+  <h1>dsh-rust-optimize</h1>
+  <p><b>High-performance Rust N-API v3 acceleration engine &amp; drop-in session optimization suite (<code>projcache</code>, <code>persistence</code>, <code>query</code>, <code>history</code>) for DeepSeek Harness (DSH)</b></p>
 
-High-performance **Rust N-API v3** acceleration engine and drop-in **session optimization plugins** (`projcache`, `persistence`, `query`, `history`) for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness).
+  <p>
+    <a href="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml/badge.svg" /></a>
+    <a href="https://github.com/omdsh-dev/dsh-rust-optimize/releases"><img alt="Release" src="https://img.shields.io/github/v/release/omdsh-dev/dsh-rust-optimize" /></a>
+    <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" /></a>
+    <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22-339933.svg" />
+    <img alt="Rust N-API" src="https://img.shields.io/badge/Rust-N--API%20v3-dea584.svg" />
+  </p>
 
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
+  <p>
+    English · <a href="./README_ZH.md">中文文档</a> · <a href="./CHANGELOG.md">Changelog</a> · <a href="./CONTRIBUTING.md">Contributing</a> · <a href="./SECURITY.md">Security</a>
+  </p>
+</div>
 
 ## Why `dsh-rust-optimize`?
 
@@ -13,7 +24,7 @@ On large DeepSeek Harness deployments (10,000+ persisted sessions and multi-mega
 - **Unbounded V8 cold-session caching, listing maps & JS search indexing**: Keeping parsed session logs and 10k+ listing records in V8 heap increases RSS and GC pause time.
 - **Whole-log decodes on cold session open**: Opening a large cold session without windowed reverse frame reads or cold metadata RPC fast paths stalls the UI.
 
-`dsh-rust-optimize` (v0.3.0) moves these heavy paths into a compiled Rust N-API v3 crate (`dsh-rust-optimize-native`) paired with four drop-in Cordis plugins, bounded Tokio/Rayon thread pools, off-heap Zstandard storage, bundled SQLite FTS5, and a contract-signature-verified loader that falls back cleanly to pure Node.js whenever the native binary is absent or disabled.
+`dsh-rust-optimize` moves these heavy paths into a compiled Rust N-API v3 crate (`dsh-rust-optimize-native`) paired with four drop-in Cordis plugins, bounded Tokio/Rayon thread pools, off-heap Zstandard storage, bundled SQLite FTS5, and a contract-signature-verified loader that falls back cleanly to pure Node.js whenever the native binary is absent or disabled.
 
 ---
 

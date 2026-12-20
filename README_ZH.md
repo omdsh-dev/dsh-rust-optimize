@@ -1,10 +1,19 @@
-# dsh-rust-optimize
+<div align="center">
+  <h1>dsh-rust-optimize</h1>
+  <p><b>面向 DeepSeek Harness (DSH) 的高性能 Rust N-API v3 加速引擎与即插即用全链路会话优化插件集（<code>projcache</code>、<code>persistence</code>、<code>query</code>、<code>history</code>）</b></p>
 
-面向 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的高性能 **Rust N-API v3** 加速引擎与即插即用**全链路会话优化插件集**（`projcache`、`persistence`、`query`、`history`）。
+  <p>
+    <a href="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml/badge.svg" /></a>
+    <a href="https://github.com/omdsh-dev/dsh-rust-optimize/releases"><img alt="Release" src="https://img.shields.io/github/v/release/omdsh-dev/dsh-rust-optimize" /></a>
+    <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" /></a>
+    <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22-339933.svg" />
+    <img alt="Rust N-API" src="https://img.shields.io/badge/Rust-N--API%20v3-dea584.svg" />
+  </p>
 
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
-
-[English Documentation](./README.md)
+  <p>
+    <a href="./README.md">English</a> · 中文文档 · <a href="./CHANGELOG_ZH.md">更新日志</a> · <a href="./CONTRIBUTING_ZH.md">贡献指南</a> · <a href="./SECURITY.md">安全政策</a>
+  </p>
+</div>
 
 ## 解决什么问题？
 
@@ -15,7 +24,7 @@
 - **无界 V8 冷会话缓存、万级会话列表 `Map` 与 JS 检索建索**：大量解析后的会话对象驻留 V8 堆会推高 RSS 并加剧 GC 停顿。
 - **打开大体积冷会话时的整日志解压**：缺少反向窗口分页读取与冷会话元数据 RPC 快速路径会导致 UI 卡顿。
 
-`dsh-rust-optimize`（v0.3.0）将上述热点全部下沉到编译型 Rust N-API v3 原生模块（`dsh-rust-optimize-native`），并提供 4 个即插即用的 Cordis 插件导出，配合有界 Tokio / Rayon 线程池、堆外 Zstandard 压缩缓存与内置 SQLite FTS5，并通过**契约签名校验**确保在缺少或禁用原生 `.node` 二进制时无缝降级至纯 Node.js 实现。
+`dsh-rust-optimize` 将上述热点全部下沉到编译型 Rust N-API v3 原生模块（`dsh-rust-optimize-native`），并提供 4 个即插即用的 Cordis 插件导出，配合有界 Tokio / Rayon 线程池、堆外 Zstandard 压缩缓存与内置 SQLite FTS5，并通过**契约签名校验**确保在缺少或禁用原生 `.node` 二进制时无缝降级至纯 Node.js 实现。
 
 ---
 

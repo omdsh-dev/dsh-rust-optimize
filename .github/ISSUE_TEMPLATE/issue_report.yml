@@ -1,0 +1,102 @@
+name: 📋 问题报告 / Issue Report
+description: 报告 Bug、性能回退、平台兼容性问题或功能建议（中英双语）| Report a bug, performance regression, platform issue, or suggestion (bilingual)
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 🙏 感谢反馈 / Thanks for reporting!
+        请尽量完整填写以下运行环境与原生加载信息，能显著加快问题定位。
+        Please provide your environment and native-addon status so we can reproduce quickly.
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认 / Pre-submit checklist
+      description: 请逐项确认 | Please confirm each item
+      options:
+        - label: 我已搜索现有 Issue，确认没有完全重复的条目 | I searched existing issues and confirmed there is no exact duplicate
+          required: true
+        - label: 我已确认使用最新版本 `dsh-rust-optimize` | I confirmed I am on the latest `dsh-rust-optimize` release
+          required: false
+        - label: 确认日志/配置中不包含敏感信息（API Key、私有域名、路径凭据等）| I verified logs/configs contain no secrets or private hostnames
+          required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: 类别 / Category
+      description: 请选择本 Issue 的类型 | Choose the issue category
+      multiple: false
+      options:
+        - 🐛 Bug（功能异常或原生崩溃 / Functional bug or native crash）
+        - 🐢 性能或内存回退（Performance or memory regression）
+        - 🖥️ 平台 / 预编译二进制兼容（OS, arch, glibc/musl, or prebuilt download issue）
+        - ✨ 功能请求（新加速原语 / Feature request）
+        - 💡 建议（文档或体验改进 / Docs or DX suggestion）
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os-arch
+    attributes:
+      label: 操作系统与架构 / OS & Architecture
+      multiple: false
+      options:
+        - Linux x64 (glibc)
+        - Linux arm64 (glibc)
+        - Linux (musl / Alpine)
+        - macOS arm64 (Apple Silicon)
+        - macOS x64 (Intel)
+        - Windows x64
+        - 其他 / Other
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: 版本信息 / Versions (DSH + Node.js + dsh-rust-optimize)
+      description: |
+        例：DSH 0.3.0-rc.4 + Node.js v24.24.0 + dsh-rust-optimize v0.3.1。
+        Example: DSH 0.3.0-rc.4 + Node.js v24.24.0 + dsh-rust-optimize v0.3.1.
+      placeholder: "DSH 版本 / Node.js 版本 / dsh-rust-optimize 版本"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: native-mode
+    attributes:
+      label: 原生模块状态 / Native Addon Mode
+      description: 发生问题时原生 `.node` 是否已加载？| Was the native `.node` addon loaded?
+      multiple: false
+      options:
+        - 预编译 `.node` 自动加载（Prebuilt `.node` via postinstall）
+        - 本地源码编译 `.node`（Locally built via `pnpm run build:native`）
+        - 纯 Node.js 回退模式（Pure-Node fallback / `DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1`）
+        - 不确定（Not sure）
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 描述与复现步骤 / Description & Reproduction
+      description: |
+        请详细描述现象、期望行为、复现步骤，以及错误堆栈或内存/耗时数据。
+        Describe what happened, expected behavior, steps to reproduce, and any stack traces or measurements.
+      placeholder: |
+        现象 / What happened:
+        期望行为 / Expected behavior:
+        复现步骤 / Steps to reproduce:
+        日志、堆栈或性能数据 / Logs, stack trace, or metrics:
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: 补充信息 / Additional context
+      description: 相关 `cordis.patch.yml` 片段、环境变量、会话规模等（可选）| Relevant `cordis.patch.yml` snippet, env vars, corpus size, etc. (optional)
+      placeholder: "如会话数量、环境变量（DSH_RUST_OPTIMIZE_*）、临时 workaround 等"
+    validations:
+      required: false

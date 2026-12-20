@@ -48,6 +48,8 @@
     "scripts/fetch-prebuilt.mjs",
     "README.md",
     "README_ZH.md",
+    "CHANGELOG.md",
+    "CHANGELOG_ZH.md",
     "LICENSE"
   ],
   "scripts": {

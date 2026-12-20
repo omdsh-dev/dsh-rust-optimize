@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📖 文档 / Documentation (README)
+    url: https://github.com/omdsh-dev/dsh-rust-optimize#readme
+    about: 安装指南、配置项与自适应线程池说明 | Installation, config options, and thread-pool tuning
+  - name: 📦 预编译发布页 / Prebuilt Releases
+    url: https://github.com/omdsh-dev/dsh-rust-optimize/releases
+    about: 查看 5 平台预编译 `.node` 与 SHA256SUMS.txt | View 5-platform prebuilt `.node` binaries and checksums
+  - name: 🔒 安全漏洞报告 / Security Advisories
+    url: https://github.com/omdsh-dev/dsh-rust-optimize/security/advisories/new
+    about: 请勿在公开 Issue 中披露安全漏洞 | Report security vulnerabilities privately
