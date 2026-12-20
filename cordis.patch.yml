@@ -1,9 +1,12 @@
-# dsh-rust-optimize bundle patch: activates the complete 4-plugin Rust N-API v3
-# session acceleration suite out of the box (projcache, persistence, query,
-# history) with zero hardcoded paths via DSH's built-in `dshHomePath(...)`.
+# dsh-rust-optimize bundle patch: activates the complete 8-plugin Rust N-API v5
+# acceleration suite out of the box (projcache, persistence, query, history,
+# search-tools, subprocess, file-reference, workspace-files) with zero hardcoded
+# paths via DSH's built-in `dshHomePath(...)`.
 #
-# All 4 plugins degrade transparently to pure Node.js when the native `.node`
-# binary is absent or disabled, and leave authoritative JSONL/Zstd logs untouched.
+# All 8 plugins degrade transparently to pure Node.js / upstream implementations
+# when the native `.node` binary is absent or disabled, stay silently idle when
+# their optional host service is not mounted (e.g. headless profiles), and leave
+# authoritative JSONL/Zstd logs untouched.
 
 # 1. Lazy Zstd SQLite + off-heap LRU projection cache (eliminates O(N) startup loadAll)
 - id: session-projection-cache
@@ -49,3 +52,28 @@
         indexPath: !!js dshHomePath('session-index.next.sqlite')
         openingMaxMessages: 200
         maxOpeningBytes: 524288
+
+# 5. In-process ripgrep-compatible Rust glob/grep interception
+# (transparently covers Host plane, Preset plane, Direct, and PTC calls;
+#  remote execHost calls pass through to upstream untouched)
+- insert:
+    - id: search-tools-rust
+      name: "dsh-rust-optimize/search-tools"
+
+# 6. Off-heap ring buffer + non-blocking async spill collector for ctx.subprocess
+# (preserves upstream systemd-run / Windows Job / PTY containment verbatim)
+- insert:
+    - id: subprocess-output-rust
+      name: "dsh-rust-optimize/subprocess"
+
+# 7. Off-heap parallel BFS @file index + exact 1:1 scorer
+# (activates automatically on profiles providing `fileReferences`; no-op on headless)
+- insert:
+    - id: file-reference-rust
+      name: "dsh-rust-optimize/file-reference"
+
+# 8. In-process Rust workspaceFiles.search (eliminates double rg spawn & JS ancestor scans)
+# (activates automatically on Web/Desktop profiles providing `workspaceFiles`)
+- insert:
+    - id: workspace-files-rust
+      name: "dsh-rust-optimize/workspace-files"

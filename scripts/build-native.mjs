@@ -7,7 +7,7 @@
  * and optional `--target <triple>` / `--debug` arguments.
  */
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync } from "node:fs";
+import { copyFileSync, existsSync, renameSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -74,5 +74,18 @@ const dstPath =
       ? explicitOut
       : resolve(pkgRoot, explicitOut)
     : join(nativeDir, "dsh_rust_optimize_native.node");
-copyFileSync(srcPath, dstPath);
+// Write to a fresh temp path and atomically rename so macOS arm64 gets a new
+// inode (avoiding XNU vnode code-signature invalidation / SIGKILL on rebuild).
+const tmpDstPath = `${dstPath}.${process.pid}.tmp`;
+try {
+  copyFileSync(srcPath, tmpDstPath);
+  renameSync(tmpDstPath, dstPath);
+} catch (err) {
+  try {
+    if (existsSync(tmpDstPath)) unlinkSync(tmpDstPath);
+  } catch {
+    // Ignore cleanup errors.
+  }
+  throw err;
+}
 console.log(`Built native addon: ${dstPath}`);

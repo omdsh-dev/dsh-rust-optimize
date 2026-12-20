@@ -1,5 +1,5 @@
 /**
- * Contract-signature-verified Rust N-API v3 acceleration bridge for
+ * Contract-signature-verified Rust N-API acceleration bridge (contract v5) for
  * `dsh-rust-optimize`.
  *
  * Resolves the compiled `.node` addon from:
@@ -351,17 +351,143 @@ export interface NativeSessionIndexStoreHandle {
   close(): void;
 }
 
+export interface NativeRuntimeProfile {
+  readonly effectiveCpus: number;
+  readonly rolloutMode: boolean;
+  readonly tokioWorkers: number;
+  readonly tokioMaxBlocking: number;
+  readonly rayonThreads: number;
+  readonly searchThreads: number;
+}
+
+export interface NativeCancelTokenHandle {
+  cancel(): void;
+  isCancelled(): boolean;
+}
+
+export interface NativeGlobOptions {
+  readonly workdir: string;
+  readonly pattern: string;
+  readonly path?: string;
+  readonly rawOutputMaxBytes: number;
+  readonly stderrMaxBytes: number;
+  readonly threads?: number;
+}
+
+export interface NativeGlobResult {
+  readonly status: "ok" | "invalid_pattern" | "overflow" | "aborted" | "failed";
+  readonly paths: string[];
+  readonly incomplete?: string | null;
+  readonly errorMessage?: string | null;
+  readonly rawBytes: number;
+}
+
+export interface NativeGrepOptions {
+  readonly workdir: string;
+  readonly pattern: string;
+  readonly path?: string;
+  readonly include?: string;
+  readonly rawOutputMaxBytes: number;
+  readonly stderrMaxBytes: number;
+  readonly threads?: number;
+}
+
+export interface NativeGrepMatch {
+  readonly path: string;
+  readonly lineNumber: number;
+  readonly line: string;
+}
+
+export interface NativeGrepResult {
+  readonly status: "ok" | "invalid_pattern" | "overflow" | "aborted" | "failed";
+  readonly matches: NativeGrepMatch[];
+  readonly incomplete?: string | null;
+  readonly errorMessage?: string | null;
+  readonly rawBytes: number;
+}
+
+export interface NativeCollectorReadResult {
+  readonly text: string;
+  readonly nextOffset: number;
+  readonly lossy: boolean;
+  readonly spillPath?: string | null;
+}
+
+export interface NativeCollectorSnapshot {
+  readonly bytes: Buffer;
+  readonly totalBytes: number;
+}
+
+export interface NativeCollectorFinalizeResult {
+  readonly text: string;
+  readonly truncated: boolean;
+  readonly spillPath?: string | null;
+}
+
+export interface NativeOutputCollectorHandle {
+  push(chunk: Buffer): void;
+  readFrom(fromByte: number): NativeCollectorReadResult;
+  snapshot(): NativeCollectorSnapshot;
+  takeSpillError(): string | null;
+  sealAsync(): Promise<void>;
+  sealSync(): void;
+  finalize(): NativeCollectorFinalizeResult;
+  finalizeAsync(): Promise<NativeCollectorFinalizeResult>;
+}
+
+export interface NativeFileReferenceCandidate {
+  readonly path: string;
+  readonly kind: "file" | "directory";
+}
+
+export interface NativeFileReferenceIndexHandle {
+  hasIndex(): boolean;
+  entryCount(): number;
+  buildIndexAsync(cancelToken?: NativeCancelTokenHandle | null): Promise<number>;
+  queryCached(query: string): NativeFileReferenceCandidate[];
+  listDirectoryAsync(
+    displayDirectory: string,
+    fragment: string,
+  ): Promise<NativeFileReferenceCandidate[]>;
+  clear(): void;
+}
+
+export interface NativeWorkspaceSearchOptions {
+  readonly cwd: string;
+  readonly query: string;
+  readonly excludedPaths: readonly string[];
+  readonly includeHidden: boolean;
+  readonly respectGitignore: boolean;
+  readonly maxResults: number;
+  readonly maxEntries: number;
+  readonly threads?: number;
+}
+
+export interface NativeWorkspaceSearchMatch {
+  readonly path: string;
+  readonly kind: "file" | "directory";
+}
+
+export interface NativeWorkspaceSearchResult {
+  readonly status: "ok" | "aborted" | "failed";
+  readonly matches: NativeWorkspaceSearchMatch[];
+  readonly truncated: boolean;
+  readonly incomplete: boolean;
+  readonly errorMessage?: string | null;
+}
+
 /**
  * Contract signature that the compiled Rust N-API addon must return from
  * `nativeContractSignature()`. Any mismatch causes the loader to reject the
  * binary before any native call and fall back cleanly to the pure-JS path.
  */
 export const EXPECTED_NATIVE_CONTRACT_SIGNATURE =
-  "dsh-rust-optimize-native:v3:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim";
+  "dsh-rust-optimize-native:v5:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim|runtime-profile|search-tools|output-collector|file-reference|workspace-search";
 
 interface NativeBinding {
   nativeContractSignature(): string;
   trimAllocator(): boolean;
+  nativeRuntimeProfile(): NativeRuntimeProfile;
   scanCorpusAsync(root: string): Promise<NativeCorpusEntry[]>;
   scanZstdFrameSpansAsync(
     bytes: Buffer,
@@ -379,6 +505,31 @@ interface NativeBinding {
     options: NativeWindowReadOptions,
   ): Promise<NativeWindowReadResult>;
   readZstdJsonlArrayAsync(path: string): Promise<NativeJsonlArrayResult | null>;
+  nativeGlobAsync(
+    options: NativeGlobOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
+  ): Promise<NativeGlobResult>;
+  nativeGrepAsync(
+    options: NativeGrepOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
+  ): Promise<NativeGrepResult>;
+  nativeWorkspaceSearchAsync(
+    options: NativeWorkspaceSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
+  ): Promise<NativeWorkspaceSearchResult>;
+  NativeCancelToken: new () => NativeCancelTokenHandle;
+  NativeFileReferenceIndex: new (
+    root: string,
+    maxResults: number,
+    maxEntries: number,
+    excludedDirectories: readonly string[],
+  ) => NativeFileReferenceIndexHandle;
+  NativeOutputCollector: new (
+    maxBytes: number,
+    label: string,
+    spillDir?: string | null,
+    spillMaxBytes?: number | null,
+  ) => NativeOutputCollectorHandle;
   NativeColdCache: new (maxBytes: number) => NativeColdCacheHandle;
   NativeSessionSearchEngine: new () => NativeSessionSearchEngineHandle;
   NativeProjCacheStore: new (
@@ -406,11 +557,18 @@ export function isMatchingNativeBinding(candidate: unknown): candidate is Native
   }
   return (
     typeof loaded.trimAllocator === "function" &&
+    typeof loaded.nativeRuntimeProfile === "function" &&
     typeof loaded.scanCorpusAsync === "function" &&
     typeof loaded.scanZstdFrameSpansAsync === "function" &&
     typeof loaded.decodeZstdFramesAsync === "function" &&
     typeof loaded.readWindowFramesAsync === "function" &&
     typeof loaded.readZstdJsonlArrayAsync === "function" &&
+    typeof loaded.nativeGlobAsync === "function" &&
+    typeof loaded.nativeGrepAsync === "function" &&
+    typeof loaded.nativeWorkspaceSearchAsync === "function" &&
+    typeof loaded.NativeCancelToken === "function" &&
+    typeof loaded.NativeFileReferenceIndex === "function" &&
+    typeof loaded.NativeOutputCollector === "function" &&
     typeof loaded.NativeColdCache === "function" &&
     typeof loaded.NativeSessionSearchEngine === "function" &&
     typeof loaded.NativeProjCacheStore === "function" &&
@@ -621,4 +779,105 @@ export function nativeTrimAllocator(): boolean {
   const binding = loadBinding();
   if (binding === undefined) return false;
   return binding.trimAllocator();
+}
+
+/**
+ * Report the active cgroup-aware thread sizing and rollout profile settings.
+ * @returns runtime profile, or undefined when native is unavailable.
+ */
+export function nativeRuntimeProfile(): NativeRuntimeProfile | undefined {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeRuntimeProfile();
+}
+
+/**
+ * Create a cooperative cancellation token for in-process Rust `glob` / `grep` calls.
+ * @returns cancel token handle, or undefined when native is unavailable.
+ */
+export function createNativeCancelToken(): NativeCancelTokenHandle | undefined {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return new binding.NativeCancelToken();
+}
+
+/**
+ * Run in-process ripgrep-compatible `glob` off the Node.js event loop via Rust.
+ * @returns glob result, or undefined when native is unavailable.
+ */
+export async function nativeGlobAsync(
+  options: NativeGlobOptions,
+  cancelToken?: NativeCancelTokenHandle,
+): Promise<NativeGlobResult | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeGlobAsync(options, cancelToken ?? null);
+}
+
+/**
+ * Run in-process ripgrep-compatible `grep` off the Node.js event loop via Rust.
+ * @returns grep result, or undefined when native is unavailable.
+ */
+export async function nativeGrepAsync(
+  options: NativeGrepOptions,
+  cancelToken?: NativeCancelTokenHandle,
+): Promise<NativeGrepResult | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeGrepAsync(options, cancelToken ?? null);
+}
+
+/**
+ * Construct an off-heap bounded tail + non-blocking async spill `NativeOutputCollector`
+ * when native is available.
+ * @returns collector handle, or undefined when native is unavailable.
+ */
+export function createNativeOutputCollector(
+  maxBytes: number,
+  label: string,
+  spillDir?: string,
+  spillMaxBytes?: number,
+): NativeOutputCollectorHandle | undefined {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return new binding.NativeOutputCollector(
+    maxBytes,
+    label,
+    spillDir ?? null,
+    spillMaxBytes ?? null,
+  );
+}
+
+/**
+ * Construct an off-heap parallel BFS workspace index for `@file` completion
+ * when native is available.
+ * @returns index handle, or undefined when native is unavailable.
+ */
+export function createNativeFileReferenceIndex(
+  root: string,
+  maxResults: number,
+  maxEntries: number,
+  excludedDirectories: readonly string[],
+): NativeFileReferenceIndexHandle | undefined {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return new binding.NativeFileReferenceIndex(
+    root,
+    maxResults,
+    maxEntries,
+    excludedDirectories,
+  );
+}
+
+/**
+ * Run in-process Rust workspace file & inferred-ancestor search off the event loop.
+ * @returns workspace search result, or undefined when native is unavailable.
+ */
+export async function nativeWorkspaceSearchAsync(
+  options: NativeWorkspaceSearchOptions,
+  cancelToken?: NativeCancelTokenHandle,
+): Promise<NativeWorkspaceSearchResult | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeWorkspaceSearchAsync(options, cancelToken ?? null);
 }

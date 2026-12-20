@@ -75,11 +75,18 @@ describe("Milestone 1B: Off-heap NativeColdCache and readZstdJsonlArrayAsync", (
       decodeZstdFramesAsync: () => {},
       readWindowFramesAsync: () => {},
       readZstdJsonlArrayAsync: () => {},
+      nativeGlobAsync: () => {},
+      nativeGrepAsync: () => {},
+      nativeWorkspaceSearchAsync: () => {},
+      NativeCancelToken: function NativeCancelToken() {},
+      NativeFileReferenceIndex: function NativeFileReferenceIndex() {},
+      NativeOutputCollector: function NativeOutputCollector() {},
       NativeColdCache: function NativeColdCache() {},
       NativeSessionSearchEngine: function NativeSessionSearchEngine() {},
       NativeProjCacheStore: function NativeProjCacheStore() {},
       NativeSessionIndexStore: function NativeSessionIndexStore() {},
       trimAllocator: () => false,
+      nativeRuntimeProfile: () => ({}),
     };
     expect(isMatchingNativeBinding(valid)).toBe(true);
     expect(

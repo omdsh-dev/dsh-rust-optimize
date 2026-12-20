@@ -5,7 +5,10 @@ import { zstdCompressSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   EXPECTED_NATIVE_CONTRACT_SIGNATURE,
+  createNativeCancelToken,
   createNativeColdCache,
+  createNativeFileReferenceIndex,
+  createNativeOutputCollector,
   createNativeProjCacheStore,
   createNativeSessionIndexStore,
   createNativeSessionSearchEngine,
@@ -13,11 +16,15 @@ import {
   isMatchingNativeBinding,
   isNativeLoaded,
   nativeDecodeZstdFrames,
+  nativeGlobAsync,
+  nativeGrepAsync,
   nativeReadWindowFrames,
   nativeReadZstdJsonlArray,
+  nativeRuntimeProfile,
   nativeScanCorpus,
   nativeScanZstdFrameSpans,
   nativeTrimAllocator,
+  nativeWorkspaceSearchAsync,
 } from "../src/native.ts";
 
 const OUTER_DISABLE_RUST = process.env.DSH_RUST_OPTIMIZE_DISABLE_NATIVE;
@@ -48,11 +55,18 @@ describe("Native N-API contract verification & gating", () => {
     const valid = {
       nativeContractSignature: () => EXPECTED_NATIVE_CONTRACT_SIGNATURE,
       trimAllocator: () => false,
+      nativeRuntimeProfile: () => ({}),
       scanCorpusAsync: () => {},
       scanZstdFrameSpansAsync: () => {},
       decodeZstdFramesAsync: () => {},
       readWindowFramesAsync: () => {},
       readZstdJsonlArrayAsync: () => {},
+      nativeGlobAsync: () => {},
+      nativeGrepAsync: () => {},
+      nativeWorkspaceSearchAsync: () => {},
+      NativeCancelToken: function NativeCancelToken() {},
+      NativeFileReferenceIndex: function NativeFileReferenceIndex() {},
+      NativeOutputCollector: function NativeOutputCollector() {},
       NativeColdCache: function NativeColdCache() {},
       NativeSessionSearchEngine: function NativeSessionSearchEngine() {},
       NativeProjCacheStore: function NativeProjCacheStore() {},
@@ -117,6 +131,37 @@ describe("Native N-API contract verification & gating", () => {
     expect(isNativeLoaded()).toBe(false);
     expect(getNativeContractSignature()).toBeUndefined();
     expect(nativeTrimAllocator()).toBe(false);
+    expect(nativeRuntimeProfile()).toBeUndefined();
+    expect(createNativeCancelToken()).toBeUndefined();
+    expect(createNativeOutputCollector(1024, "stdout")).toBeUndefined();
+    expect(createNativeFileReferenceIndex("/tmp", 20, 1000, [])).toBeUndefined();
+    expect(
+      await nativeWorkspaceSearchAsync({
+        cwd: "/nonexistent",
+        query: "foo",
+        excludedPaths: [],
+        includeHidden: false,
+        respectGitignore: true,
+        maxResults: 20,
+        maxEntries: 1000,
+      }),
+    ).toBeUndefined();
+    expect(
+      await nativeGlobAsync({
+        workdir: "/nonexistent",
+        pattern: "*.ts",
+        rawOutputMaxBytes: 1024,
+        stderrMaxBytes: 1024,
+      }),
+    ).toBeUndefined();
+    expect(
+      await nativeGrepAsync({
+        workdir: "/nonexistent",
+        pattern: "foo",
+        rawOutputMaxBytes: 1024,
+        stderrMaxBytes: 1024,
+      }),
+    ).toBeUndefined();
     expect(await nativeScanCorpus("/nonexistent")).toBeUndefined();
     expect(await nativeScanZstdFrameSpans(Buffer.alloc(0), 0, false)).toEqual({ used: false });
     expect(await nativeDecodeZstdFrames(Buffer.alloc(0), [])).toBeUndefined();

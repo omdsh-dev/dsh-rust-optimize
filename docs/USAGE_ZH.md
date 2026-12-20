@@ -2,7 +2,7 @@
 
 [English](./USAGE.md) | 中文使用指南 · [返回 README](../README_ZH.md)
 
-本文档介绍如何安装 `dsh-rust-optimize`、在 DeepSeek Harness (DSH) Profile 中配置 4 个插件、搭配推荐运行时参数，以及调用底层 `dsh-rust-optimize/native` 编程接口。
+本文档介绍如何安装 `dsh-rust-optimize`、在 DeepSeek Harness (DSH) Profile 中配置全部 8 个插件、搭配推荐运行时参数（含高并发沙箱 Benchmark / RL Rollout 模式），以及调用底层 `dsh-rust-optimize/native` 编程接口。
 
 ---
 
@@ -19,7 +19,7 @@ dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize
 这一条命令会自动完成三件事：
 1. 校验当前 DSH 版本兼容性（`engines.dsh`：`>=0.3.0-rc.1 <=0.3.0`）。
 2. 在 `postinstall` 阶段自动下载并校验对应平台的预编译 `.node` 原生二进制（无需安装 Rust 工具链）。
-3. 自动加载随包附带的 [`cordis.patch.yml`](../cordis.patch.yml)，通过 DSH 内置跨平台 `dshHomePath(...)` **开箱自动启用全部 4 个 Rust 加速插件（`projcache`、`persistence`、`query`、`history`）**，无需手动填写任何路径。
+3. 自动加载随包附带的 [`cordis.patch.yml`](../cordis.patch.yml)，通过 DSH 内置跨平台 `dshHomePath(...)` **开箱自动启用全部 8 个 Rust 加速插件（`projcache`、`persistence`、`query`、`history`、`search-tools`、`subprocess`、`file-reference`、`workspace-files`）**，无需手动填写任何路径。
 
 > 若作为独立 Node 库或 Monorepo 依赖使用，运行 `pnpm add github:omdsh-dev/dsh-rust-optimize`。
 
@@ -47,7 +47,7 @@ node -e 'import("dsh-rust-optimize/native").then(m => console.log({ loaded: m.is
 ```js
 {
   loaded: true,
-  sig: 'dsh-rust-optimize-native:v3:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim'
+  sig: 'dsh-rust-optimize-native:v5:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim|runtime-profile|search-tools|output-collector|file-reference|workspace-search'
 }
 ```
 
@@ -67,9 +67,9 @@ pnpm test
 
 ## 2. 在 DSH Profile 中配置（`cordis.patch.yml`）
 
-### 默认行为：4 件套全自动激活（无需手动配置）
+### 默认行为：8 件套全自动激活（无需手动配置）
 
-通过 `dsh plugin --profile <name> add github:omdsh-dev/dsh-rust-optimize` 安装后，随包自带的 [`cordis.patch.yml`](../cordis.patch.yml) **已经自动挂载全部 4 个插件**，开箱即可获得完整的内存与速度收益，**不需要**手动去改 Profile 里的 `cordis.patch.yml`：
+通过 `dsh plugin --profile <name> add github:omdsh-dev/dsh-rust-optimize` 安装后，随包自带的 [`cordis.patch.yml`](../cordis.patch.yml) **已经自动挂载全部 8 个插件**，开箱即可获得完整的内存与速度收益，**不需要**手动去改 Profile 里的 `cordis.patch.yml`：
 
 | 组合包行 ID | 挂载插件 | 作用与替换关系 |
 | --- | --- | --- |
@@ -77,8 +77,12 @@ pnpm test
 | `session-persistence-rust` | `dsh-rust-optimize/persistence` | 替换 `session-persistence-jsonl`（Rayon 增量索引，落盘 `session-index.next.sqlite`） |
 | `session-query-rust` | `dsh-rust-optimize/query` | 替换 `session-query-sqlite`（`openAt: first-search` 惰性 Rust FTS5 + 64 MiB 堆外冷缓存） |
 | `session-history-rust` | `dsh-rust-optimize/history` | 新增反向窗口冷历史读取、共享 `zstd_frames` 存储与冷会话元数据快速 RPC |
+| `search-tools-rust` | `dsh-rust-optimize/search-tools` | 全局 `tools/execute` 拦截本地 `glob` / `grep`（通吃 Host、Preset `standard`/`ptc`、Direct 与 PTC） |
+| `subprocess-output-rust` | `dsh-rust-optimize/subprocess` | 无侵入包装 `ctx.subprocess.spawn` 输出收集器（堆外环形缓冲 + 后台聚合异步写 spill） |
+| `file-reference-rust` | `dsh-rust-optimize/file-reference` | 无侵入包装 `ctx.fileReferences.list`（堆外按层并行 BFS + 1:1 精确打分） |
+| `workspace-files-rust` | `dsh-rust-optimize/workspace-files` | 无侵入包装 `ctx.workspaceFiles.search`（进程内 `ignore` 遍历 + 祖先目录去重） |
 
-其中 `session-persistence-rust` 与 `session-history-rust` 均指向 `dshHomePath('session-index.next.sqlite')`，自动通过引用计数复用**唯一一条 Rust SQLite 连接**（`NativeSessionIndexStore`）。在没有 `sessionController` 的 headless Profile 中，`session-history-rust` 会静默保持休眠，零副作用。
+其中 `session-persistence-rust` 与 `session-history-rust` 均指向 `dshHomePath('session-index.next.sqlite')`，自动通过引用计数复用**唯一一条 Rust SQLite 连接**（`NativeSessionIndexStore`）。在 headless / SDK Profile 中，未挂载对应宿主服务的可选插件（`history`、`file-reference`、`workspace-files`）会静默保持休眠，零副作用。
 
 ### 按需覆盖参数或关闭单个插件
 
@@ -154,7 +158,7 @@ pnpm test
 
 ---
 
-## 3. 推荐运行时参数（Linux 与多核宿主机）
+## 3. 推荐运行时参数（Linux、多核宿主机与 RL Rollout 沙箱）
 
 在 Linux 服务器/容器上搭配以下纯 Node 24 启动参数，即可复现首页 **稳态内存 -68.5%** 的完整实测效果：
 
@@ -164,7 +168,15 @@ export NODE_OPTIONS="--max-old-space-size=2048"   # 收紧容器超大默认堆�
 node apps/cli/lib/bin.js web                      # 纯 Node 24 预编译 ESM 启动，省去 tsx/esm 运行时开销
 ```
 
-`dsh-rust-optimize` 全部 6 个入口均已预编译为纯 Node.js 22/24 ESM，运行时完全不依赖 `tsx`。
+在**高密度沙箱 Benchmark / RL Rollout 集群**（例如单机并发 32–256 个 DSH Worker）中，建议额外启用低占用 Rollout 预设：
+
+```bash
+export DSH_RUST_OPTIMIZE_PROFILE=rollout          # 将 Tokio 收紧至 1w/2b、Rayon/搜索收紧至 1..2 线程
+export DSH_RUST_OPTIMIZE_THREADS=1                # 可选：启用零线程创建的单线程 glob/grep 快速路径，最大化并发密度
+export MALLOC_ARENA_MAX=2
+```
+
+`dsh-rust-optimize` 全部 10 个入口均已预编译为纯 Node.js 22/24 ESM，运行时完全不依赖 `tsx`。
 
 ---
 
@@ -215,6 +227,41 @@ node apps/cli/lib/bin.js web                      # 纯 Node 24 预编译 ESM �
 | `buildFramesOnOpen` | `false` | 首次打开冷会话时是否立即构建 `zstd_frames` 跨度表 |
 | `activation` | `"on-prompt"` | 冷历史 Agent 激活策略（`"on-prompt"` 或 `"eager"`） |
 
+### `dsh-rust-optimize/search-tools`
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 是否启用进程内 Rust `glob` / `grep` 拦截 |
+| `rawOutputMaxBytes` | `20000000`（20 MB） | 等效原始 ripgrep stdout 字节上限 |
+| `stderrMaxBytes` | `65536`（64 KiB） | 保留的 stderr 诊断尾部字节上限 |
+| `threads` | cgroup 感知自适应 | 可选显式搜索线程覆盖（`1..=16`） |
+
+### `dsh-rust-optimize/subprocess`
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 是否启用 `ctx.subprocess.spawn` 的堆外 `NativeOutputCollector` 包装 |
+| `spillDir` | 惰性 `0700` 临时目录 | 可选自定义大输出 spill 私有目录 |
+
+### `dsh-rust-optimize/file-reference`
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 是否启用 `ctx.fileReferences` 的堆外 Rust `@file` 加速 |
+| `maxResults` | 上游配置 / `20` | 每次查询最多返回的排序候选条数 |
+| `maxEntries` | 上游配置 / `50000` | 单工作区最多索引的文件与目录总数 |
+| `excludedDirectories` | 上游默认排除列表 | 遍历时跳过的目录名列表 |
+
+### `dsh-rust-optimize/workspace-files`
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 是否启用 `ctx.workspaceFiles.search` 的进程内 Rust 加速 |
+| `maxResults` | 上游配置 / `512` | 最多返回的匹配条数 |
+| `maxEntries` | 上游配置 / `100000` | 触发路径排序前缀截断前的文件数上限 |
+| `timeoutMs` | 上游配置 / `30000` | 搜索超时阈值（毫秒） |
+| `threads` | cgroup 感知自适应 | 可选显式搜索线程覆盖（`1..=16`） |
+
 ---
 
 ## 5. 环境变量与 `.node` 查找优先级
@@ -223,7 +270,12 @@ node apps/cli/lib/bin.js web                      # 纯 Node 24 预编译 ESM �
 | --- | --- |
 | `DSH_RUST_OPTIMIZE_NATIVE_PATH` | 显式指定 `.node` 文件路径（最高优先级） |
 | `DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1` | 强制启用纯 Node.js 回退模式（同时兼容 `DSH_SESSION_OPTIMIZE_DISABLE_NATIVE=1`） |
-| `DSH_RUST_OPTIMIZE_THREADS` | 手动覆盖 Rayon 计算线程数（自动限制在 `1..=16`） |
+| `DSH_RUST_OPTIMIZE_THREADS` | 手动覆盖 Rayon 与搜索线程数（限制在 `1..=16`；设 `1` 启用零线程创建快速路径） |
+| `DSH_RUST_OPTIMIZE_PROFILE` | 设为 `rollout`（或 `sandbox` / `low-mem`）开启低占用预设（`1w / 2b / 1..2` 计算线程） |
+| `DSH_RUST_OPTIMIZE_DISABLE_SEARCH_TOOLS=1` | 单独关闭 `dsh-rust-optimize/search-tools` |
+| `DSH_RUST_OPTIMIZE_DISABLE_SUBPROCESS=1` | 单独关闭 `dsh-rust-optimize/subprocess` |
+| `DSH_RUST_OPTIMIZE_DISABLE_FILE_REFERENCE=1` | 单独关闭 `dsh-rust-optimize/file-reference` |
+| `DSH_RUST_OPTIMIZE_DISABLE_WORKSPACE_FILES=1` | 单独关闭 `dsh-rust-optimize/workspace-files` |
 | `DSH_RUST_OPTIMIZE_SKIP_DOWNLOAD=1` | `postinstall` 阶段跳过预编译 `.node` 下载 |
 | `DSH_RUST_OPTIMIZE_RELEASE_BASE_URL` | 自定义预编译二进制与 `SHA256SUMS.txt` 的镜像基地址 |
 | `DSH_RUST_OPTIMIZE_RELEASE_REPO` | 覆盖下载仓库 `<owner>/<repo>`（默认 `omdsh-dev/dsh-rust-optimize`） |
@@ -250,6 +302,12 @@ node apps/cli/lib/bin.js web                      # 纯 Node 24 预编译 ESM �
 | `createNativeColdCache(maxBytes)` | 按字节预算限制的堆外 Zstd LRU 冷会话缓存 |
 | `createNativeSessionSearchEngine()` | 脱离事件循环的内置 `rusqlite` FTS5（`unicode61`）检索引擎（Schema v8） |
 | `nativeTrimAllocator()` | Linux glibc `malloc_trim(0)` 封装（非 glibc 或禁用原生时返回 `false`） |
+| `nativeRuntimeProfile()` | 查询当前 cgroup 感知的有效核数、`rolloutMode` 与各线程池上限 |
+| `createNativeCancelToken()` | 协同取消令牌（将 `AbortSignal` 传递至 Rust `AtomicBool`） |
+| `nativeGlobAsync` / `nativeGrepAsync` | 脱离事件循环的进程内 ripgrep 兼容 `glob` 与 `grep` |
+| `createNativeOutputCollector(...)` | 堆外有界环形缓冲 + 后台聚合批量异步 spill 收集器 |
+| `createNativeFileReferenceIndex(...)` | 堆外按层并行 BFS `@file` 索引与 1:1 精确打分器 |
+| `nativeWorkspaceSearchAsync(...)` | 进程内工作区文件与去重祖先目录检索 |
 
 ```ts
 import {

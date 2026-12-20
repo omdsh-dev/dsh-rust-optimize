@@ -1,14 +1,17 @@
-//! Rust N-API v3 acceleration engine for `dsh-rust-optimize`.
+//! Rust N-API v4 acceleration engine for `dsh-rust-optimize`.
 //!
 //! Offloads filesystem corpus walks, Zstandard multi-frame scanning/decoding,
 //! reverse history window pagination, off-heap compressed cold-session caching,
-//! SQLite FTS5 session search, and lazy Zstd-compressed projection-cache
-//! lookups onto bounded Tokio/Rayon thread pools so the Node.js event loop and
-//! V8 heap stay lean even across 10k+ sessions.
+//! SQLite FTS5 session search, lazy Zstd-compressed projection-cache lookups,
+//! in-process ripgrep-compatible `glob`/`grep` search, and off-heap subprocess
+//! output collection onto cgroup-aware bounded Tokio/Rayon thread pools so the
+//! Node.js event loop and V8 heap stay lean across 10k+ sessions and dense
+//! benchmark / RL rollout sandboxes.
 
 use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
@@ -18,14 +21,23 @@ use rayon::prelude::*;
 use serde::Deserialize;
 
 mod cold_cache;
+mod file_reference;
+mod output_collector;
 mod projcache;
 mod search;
+mod search_tools;
 mod session_index;
 mod window;
+mod workspace_search;
 
 pub use cold_cache::{
     read_zstd_jsonl_array_async, CachedJsonlResult, ColdCacheStats, JsonlArrayResult,
     NativeColdCache,
+};
+pub use file_reference::{NativeFileReferenceCandidate, NativeFileReferenceIndex};
+pub use output_collector::{
+    NativeCollectorFinalizeResult, NativeCollectorReadResult, NativeCollectorSnapshot,
+    NativeOutputCollector,
 };
 pub use projcache::{NativeProjCacheRecord, NativeProjCacheStats, NativeProjCacheStore};
 pub use search::{
@@ -34,11 +46,19 @@ pub use search::{
     NativePersistedUpsert, NativeSearchDocInput, NativeSearchEventsInput, NativeSearchRow,
     NativeSearchSessionsInput, NativeSessionSearchEngine, NativeSqlParam, NativeTargetObservation,
 };
+pub use search_tools::{
+    native_glob_async, native_grep_async, NativeCancelToken, NativeGlobOptions, NativeGlobResult,
+    NativeGrepMatch, NativeGrepOptions, NativeGrepResult,
+};
 pub use session_index::{
     NativeCorpusDiff, NativeFrameMeta, NativeIndexRowWithIdentity, NativeIndexUpsert,
     NativeSessionIndexStore,
 };
 pub use window::{read_window_frames_async, WindowReadOptions, WindowReadResult};
+pub use workspace_search::{
+    native_workspace_search_async, NativeWorkspaceSearchMatch, NativeWorkspaceSearchOptions,
+    NativeWorkspaceSearchResult,
+};
 
 const ZSTD_MAGIC: u32 = 0xFD2F_B528;
 const MIN_TOKIO_WORKERS: usize = 1;
@@ -47,14 +67,35 @@ const MIN_TOKIO_BLOCKING: usize = 2;
 const MAX_TOKIO_BLOCKING: usize = 4;
 const MIN_POOL_THREADS: usize = 1;
 const DEFAULT_MAX_POOL_THREADS: usize = 4;
+const ROLLOUT_MAX_POOL_THREADS: usize = 2;
 const MIN_OVERRIDE_POOL_THREADS: usize = 1;
 const MAX_OVERRIDE_POOL_THREADS: usize = 16;
+const AUTO_TRIM_BYTES_THRESHOLD: usize = 4 * 1024 * 1024;
+const AUTO_TRIM_MIN_INTERVAL_MS: u64 = 2_000;
+
+static LAST_AUTO_TRIM_MS: AtomicU64 = AtomicU64::new(0);
+static TOKIO_HANDLE: OnceLock<napi::tokio::runtime::Handle> = OnceLock::new();
+
+/// Spawn blocking background work from synchronous N-API methods without
+/// requiring an active Tokio reactor on the calling V8 thread.
+pub(crate) fn spawn_blocking_bg<F>(f: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    if let Some(handle) = TOKIO_HANDLE.get() {
+        drop(handle.spawn_blocking(f));
+    } else {
+        let _ = std::thread::Builder::new()
+            .name("dsh-ropt-bg".to_owned())
+            .spawn(f);
+    }
+}
 
 /// Contract signature checked by the TypeScript loader before dispatching any
 /// native call. Bump whenever any N-API input/output struct or method changes
 /// so stale `.node` binaries fall back cleanly to the pure-TS implementation.
 pub const NATIVE_CONTRACT_SIGNATURE: &str =
-    "dsh-rust-optimize-native:v3:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim";
+    "dsh-rust-optimize-native:v5:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim|runtime-profile|search-tools|output-collector|file-reference|workspace-search";
 
 /// Return the compiled addon's N-API contract signature.
 #[napi]
@@ -78,29 +119,168 @@ pub fn trim_allocator() -> bool {
     }
 }
 
+/// Throttled glibc heap trim after large search/spill allocations (>= 4 MiB)
+/// so dense Linux containers release peak arenas back to the OS promptly.
+pub(crate) fn maybe_trim_after_large_op(bytes_hint: usize) {
+    if bytes_hint < AUTO_TRIM_BYTES_THRESHOLD {
+        return;
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let prev = LAST_AUTO_TRIM_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(prev) < AUTO_TRIM_MIN_INTERVAL_MS {
+        return;
+    }
+    if LAST_AUTO_TRIM_MS
+        .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+    {
+        let _ = trim_allocator();
+    }
+}
+
+/// Parse Linux cgroup v2 `cpu.max` (`"<quota> <period>"` or `"max <period>"`).
+#[cfg(any(target_os = "linux", test))]
+fn parse_cgroup_v2_cpu_max(text: &str) -> Option<usize> {
+    let mut parts = text.split_whitespace();
+    let quota_str = parts.next()?;
+    let period_str = parts.next()?;
+    if quota_str == "max" {
+        return None;
+    }
+    let quota: u64 = quota_str.parse().ok()?;
+    let period: u64 = period_str.parse().ok()?;
+    if quota == 0 || period == 0 {
+        return None;
+    }
+    let cpus = quota.div_ceil(period).max(1);
+    usize::try_from(cpus).ok()
+}
+
+/// Parse Linux cgroup v1 `cpu.cfs_quota_us` and `cpu.cfs_period_us`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_cgroup_v1_quota(quota_text: &str, period_text: &str) -> Option<usize> {
+    let quota: i64 = quota_text.trim().parse().ok()?;
+    let period: i64 = period_text.trim().parse().ok()?;
+    if quota <= 0 || period <= 0 {
+        return None;
+    }
+    let cpus = (quota as u64).div_ceil(period as u64).max(1);
+    usize::try_from(cpus).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn detect_cgroup_cpu_quota() -> Option<usize> {
+    if let Ok(text) = fs::read_to_string("/sys/fs/cgroup/cpu.max") {
+        if let Some(cpus) = parse_cgroup_v2_cpu_max(&text) {
+            return Some(cpus);
+        }
+    }
+    for base in ["/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct"] {
+        let q_path = format!("{base}/cpu.cfs_quota_us");
+        let p_path = format!("{base}/cpu.cfs_period_us");
+        if let (Ok(q), Ok(p)) = (fs::read_to_string(q_path), fs::read_to_string(p_path)) {
+            if let Some(cpus) = parse_cgroup_v1_quota(&q, &p) {
+                return Some(cpus);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_cgroup_cpu_quota() -> Option<usize> {
+    None
+}
+
+/// Effective CPU budget combining `available_parallelism()` with Linux cgroup
+/// v1/v2 CPU quotas so containers on 64-192 core hosts never over-spawn threads.
+pub(crate) fn detect_effective_cpus() -> usize {
+    let host_cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    match detect_cgroup_cpu_quota() {
+        Some(quota_cpus) => host_cpus.min(quota_cpus).max(1),
+        None => host_cpus.max(1),
+    }
+}
+
 #[inline]
-fn resolve_tokio_sizing(cpus: usize) -> (usize, usize) {
+fn is_rollout_profile(env_val: Option<&str>) -> bool {
+    matches!(
+        env_val.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("rollout" | "sandbox" | "low-mem")
+    )
+}
+
+#[inline]
+fn resolve_tokio_sizing(cpus: usize, rollout: bool) -> (usize, usize) {
+    if rollout {
+        return (1, 2);
+    }
     let workers = (cpus / 2).clamp(MIN_TOKIO_WORKERS, MAX_TOKIO_WORKERS);
     let max_blocking = cpus.clamp(MIN_TOKIO_BLOCKING, MAX_TOKIO_BLOCKING);
     (workers, max_blocking)
 }
 
 #[inline]
-fn resolve_rayon_threads(cpus: usize, env_override: Option<&str>) -> usize {
+fn resolve_rayon_threads(cpus: usize, env_override: Option<&str>, rollout: bool) -> usize {
     if let Some(raw) = env_override {
         if let Ok(parsed) = raw.trim().parse::<usize>() {
             return parsed.clamp(MIN_OVERRIDE_POOL_THREADS, MAX_OVERRIDE_POOL_THREADS);
         }
     }
-    (cpus / 2).clamp(MIN_POOL_THREADS, DEFAULT_MAX_POOL_THREADS)
+    let cap = if rollout {
+        ROLLOUT_MAX_POOL_THREADS
+    } else {
+        DEFAULT_MAX_POOL_THREADS
+    };
+    (cpus / 2).clamp(MIN_POOL_THREADS, cap)
+}
+
+pub(crate) fn effective_search_threads() -> usize {
+    let cpus = detect_effective_cpus();
+    let rollout = is_rollout_profile(std::env::var("DSH_RUST_OPTIMIZE_PROFILE").ok().as_deref());
+    let env_override = std::env::var("DSH_RUST_OPTIMIZE_THREADS").ok();
+    resolve_rayon_threads(cpus, env_override.as_deref(), rollout)
+}
+
+#[napi(object)]
+#[derive(Debug, Clone)]
+pub struct NativeRuntimeProfile {
+    pub effective_cpus: u32,
+    pub rollout_mode: bool,
+    pub tokio_workers: u32,
+    pub tokio_max_blocking: u32,
+    pub rayon_threads: u32,
+    pub search_threads: u32,
+}
+
+/// Report the active cgroup-aware thread sizing and rollout profile settings.
+#[napi]
+pub fn native_runtime_profile() -> NativeRuntimeProfile {
+    let cpus = detect_effective_cpus();
+    let rollout = is_rollout_profile(std::env::var("DSH_RUST_OPTIMIZE_PROFILE").ok().as_deref());
+    let env_override = std::env::var("DSH_RUST_OPTIMIZE_THREADS").ok();
+    let (tokio_workers, tokio_max_blocking) = resolve_tokio_sizing(cpus, rollout);
+    let rayon_threads = resolve_rayon_threads(cpus, env_override.as_deref(), rollout);
+    NativeRuntimeProfile {
+        effective_cpus: cpus as u32,
+        rollout_mode: rollout,
+        tokio_workers: tokio_workers as u32,
+        tokio_max_blocking: tokio_max_blocking as u32,
+        rayon_threads: rayon_threads as u32,
+        search_threads: rayon_threads as u32,
+    }
 }
 
 #[napi_derive::module_init]
 fn init_bounded_tokio_runtime() {
-    let cpus = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    let (workers, max_blocking) = resolve_tokio_sizing(cpus);
+    let cpus = detect_effective_cpus();
+    let rollout = is_rollout_profile(std::env::var("DSH_RUST_OPTIMIZE_PROFILE").ok().as_deref());
+    let (workers, max_blocking) = resolve_tokio_sizing(cpus, rollout);
     if let Ok(rt) = napi::tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .max_blocking_threads(max_blocking)
@@ -108,6 +288,7 @@ fn init_bounded_tokio_runtime() {
         .enable_all()
         .build()
     {
+        let _ = TOKIO_HANDLE.set(rt.handle().clone());
         napi::bindgen_prelude::create_custom_tokio_runtime(rt);
     }
 }
@@ -119,13 +300,13 @@ const MAX_FRAME_DECOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
 
 static POOL: OnceLock<std::result::Result<rayon::ThreadPool, String>> = OnceLock::new();
 
-pub(crate) fn pool() -> napi::Result<&'static rayon::ThreadPool> {
+pub(crate) fn pool_ref() -> std::result::Result<&'static rayon::ThreadPool, String> {
     let entry = POOL.get_or_init(|| {
-        let cpus = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
+        let cpus = detect_effective_cpus();
+        let rollout =
+            is_rollout_profile(std::env::var("DSH_RUST_OPTIMIZE_PROFILE").ok().as_deref());
         let env_override = std::env::var("DSH_RUST_OPTIMIZE_THREADS").ok();
-        let threads = resolve_rayon_threads(cpus, env_override.as_deref());
+        let threads = resolve_rayon_threads(cpus, env_override.as_deref(), rollout);
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .thread_name(|i| format!("dsh-ropt-ray-{i}"))
@@ -134,8 +315,12 @@ pub(crate) fn pool() -> napi::Result<&'static rayon::ThreadPool> {
     });
     match entry {
         Ok(p) => Ok(p),
-        Err(msg) => Err(napi::Error::from_reason(msg.clone())),
+        Err(msg) => Err(msg.clone()),
     }
+}
+
+pub(crate) fn pool() -> napi::Result<&'static rayon::ThreadPool> {
+    pool_ref().map_err(napi::Error::from_reason)
 }
 
 thread_local! {
@@ -497,25 +682,40 @@ mod tests {
 
     #[test]
     fn adaptive_tokio_and_rayon_thread_sizing() {
-        assert_eq!(resolve_tokio_sizing(1), (1, 2));
-        assert_eq!(resolve_tokio_sizing(2), (1, 2));
-        assert_eq!(resolve_tokio_sizing(4), (2, 4));
-        assert_eq!(resolve_tokio_sizing(8), (2, 4));
-        assert_eq!(resolve_tokio_sizing(192), (2, 4));
+        assert_eq!(resolve_tokio_sizing(1, false), (1, 2));
+        assert_eq!(resolve_tokio_sizing(2, false), (1, 2));
+        assert_eq!(resolve_tokio_sizing(4, false), (2, 4));
+        assert_eq!(resolve_tokio_sizing(8, false), (2, 4));
+        assert_eq!(resolve_tokio_sizing(192, false), (2, 4));
+        assert_eq!(resolve_tokio_sizing(192, true), (1, 2));
 
-        assert_eq!(resolve_rayon_threads(1, None), 1);
-        assert_eq!(resolve_rayon_threads(2, None), 1);
-        assert_eq!(resolve_rayon_threads(4, None), 2);
-        assert_eq!(resolve_rayon_threads(8, None), 4);
-        assert_eq!(resolve_rayon_threads(192, None), 4);
+        assert_eq!(resolve_rayon_threads(1, None, false), 1);
+        assert_eq!(resolve_rayon_threads(2, None, false), 1);
+        assert_eq!(resolve_rayon_threads(4, None, false), 2);
+        assert_eq!(resolve_rayon_threads(8, None, false), 4);
+        assert_eq!(resolve_rayon_threads(192, None, false), 4);
+        assert_eq!(resolve_rayon_threads(192, None, true), 2);
+        assert_eq!(resolve_rayon_threads(2, None, true), 1);
 
         // Env var override clamps to 1..=16 and ignores invalid strings
-        assert_eq!(resolve_rayon_threads(4, Some("0")), 1);
-        assert_eq!(resolve_rayon_threads(4, Some("6")), 6);
-        assert_eq!(resolve_rayon_threads(4, Some(" 12 ")), 12);
-        assert_eq!(resolve_rayon_threads(4, Some("64")), 16);
-        assert_eq!(resolve_rayon_threads(8, Some("not-a-number")), 4);
-        assert_eq!(resolve_rayon_threads(4, Some("")), 2);
+        assert_eq!(resolve_rayon_threads(4, Some("0"), false), 1);
+        assert_eq!(resolve_rayon_threads(4, Some("6"), false), 6);
+        assert_eq!(resolve_rayon_threads(4, Some(" 12 "), false), 12);
+        assert_eq!(resolve_rayon_threads(4, Some("64"), false), 16);
+        assert_eq!(resolve_rayon_threads(8, Some("not-a-number"), false), 4);
+        assert_eq!(resolve_rayon_threads(4, Some(""), false), 2);
+
+        // Cgroup v2 / v1 parsing
+        assert_eq!(parse_cgroup_v2_cpu_max("max 100000\n"), None);
+        assert_eq!(parse_cgroup_v2_cpu_max("200000 100000\n"), Some(2));
+        assert_eq!(parse_cgroup_v2_cpu_max("150000 100000\n"), Some(2));
+        assert_eq!(parse_cgroup_v2_cpu_max("50000 100000\n"), Some(1));
+        assert_eq!(parse_cgroup_v1_quota("-1\n", "100000\n"), None);
+        assert_eq!(parse_cgroup_v1_quota("400000\n", "100000\n"), Some(4));
+        assert!(is_rollout_profile(Some("rollout")));
+        assert!(is_rollout_profile(Some(" SANDBOX ")));
+        assert!(!is_rollout_profile(Some("default")));
+        assert!(!is_rollout_profile(None));
     }
 
     #[test]

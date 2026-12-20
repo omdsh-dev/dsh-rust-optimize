@@ -53,11 +53,26 @@ Linux x86_64，Node.js 24，release 构建（单文件 ~48.5 KiB）：
 | **重启后 SQLite Zstd 命中** | **0.017 ms / 次** | — | 17 µs，零 JSON 读盘 |
 | **50 条记录堆外占用（原始 ~2.4 MB）** | **16 KB**（Zstd） | ~2.4 MB 原始 JSON | **压缩率约 150×** |
 
+### 3. 沙箱 Benchmark / RL Rollout 与工作区检索基准
+
+在严格保持 1:1 上游行为一致前提下实测（Node.js 24，release LTO `.node`，Apple Silicon）：
+
+| 压测场景 | 上游原版 (`rg` / JS) | 启用 `dsh-rust-optimize` | 实测提升 / 节省 |
+| :--- | ---: | ---: | ---: |
+| **8 并发 Rollout Fleet 总峰值 RSS**（5k 文件，每 Worker 5×`glob`+5×`grep`） | 749 MiB | **472 MiB**（`rollout 1t`） | **直降 37.0%（省 277 MiB）** |
+| **8 并发 Rollout 单 Worker V8 堆峰值** | 24.4 MiB | **8.8 MiB** | **直降 63.9%** |
+| **单次 `glob`（`--sort=modified`，5,000 文件）** | 11.9 ms | **8.3 ms** | **提速 1.43×** |
+| **单次 `grep`（5,000 命中，上游 1.98 MiB NDJSON）** | 55.2 ms（全核） | **33.4 ms**（仅 4 核） | **提速 1.65×** |
+| **32 MiB 子进程 stdout 刷屏事件循环最大抖动** | 3.76 ms | **1.25 ms** | **抖动直降 66.8%（3.0×）** |
+| **`@file` 初始 BFS 索引构建（20,401 条）** | 23.6 ms（+1.2 MiB V8） | **16.0 ms（+0.03 MiB V8）** | **提速 1.47×，V8 常驻直降 97.5%** |
+| **`@file` 每次敲键模糊排序（20,401 条）** | 3.54 ms | **0.51 ms** | **提速 6.94×（亚毫秒响应）** |
+| **`workspaceFiles.search`（20k 文件，超上限两阶段）** | 40.7 ms | **18.7 ms** | **提速 2.18×** |
+
 ---
 
 ## 核心加速能力一览
 
-4 个即插即用 Cordis 插件分别击穿大规模 DSH 部署的 4 大热点瓶颈：
+8 个即插即用 Cordis 插件分别击穿大规模会话管理、高并发沙箱 Rollout 与工作区交互的 8 大热点瓶颈：
 
 | 原版 DSH 痛点 | 插件导出 | Rust 加速方式 |
 | --- | --- | --- |
@@ -65,61 +80,72 @@ Linux x86_64，Node.js 24，release 构建（单文件 ~48.5 KiB）：
 | **万级会话侧边栏刷新卡顿、常驻万行 V8 `Map`** | `dsh-rust-optimize/persistence` | Rayon 并行目录比对 + Rust `NativeSessionIndexStore` + Linux 定时 `malloc_trim(0)` |
 | **全局搜索卡死主线程、切冷会话反复解压大日志** | `dsh-rust-optimize/query` | 脱离事件循环的内置 `rusqlite` FTS5（`unicode61`，Schema v8）+ 堆外 Zstd `NativeColdCache` |
 | **点开几百轮超长旧会话假死**（整本从 0 解压） | `dsh-rust-optimize/history` | 反向窗口 Zstd 帧分页 + 共享 Rust `zstd_frames` 存储 + 冷会话元数据 RPC 快速路径 |
+| **`glob` / `grep` 反复起子进程、20 MB 管道与 NDJSON `JSON.parse`** | `dsh-rust-optimize/search-tools` | 进程内 ripgrep 官方 crate（`ignore` + `grep-regex` + `grep-searcher`），全局 `tools/execute` 拦截通吃 Host/Preset/Direct/PTC（远程 `execHost` 透传） |
+| **`bash` 等子进程大输出刷屏同步 `fs.writeSync` 阻塞事件循环** | `dsh-rust-optimize/subprocess` | 无侵入包装 `ctx.subprocess.spawn`（保留 systemd-run/Job/PTY），堆外固定环形缓冲 + 后台聚合批量异步写 spill |
+| **敲 `@file` 单线程 JS 扫 5 万文件并全量排序** | `dsh-rust-optimize/file-reference` | 按层并行 Rayon BFS + 堆外预小写索引 + 1:1 复现上游精确打分与 UTF-16 tie-break |
+| **`workspaceFiles.search` 超上限二次重启单线程 `rg` 与重复扫祖先目录** | `dsh-rust-optimize/workspace-files` | 进程内 `ignore` 遍历 + `HashSet` 祖先目录去重 + 确定性浅层优先 Top-K 排序 |
 
 ---
 
 ## 系统架构
 
 ```text
-                         ┌──────────────────────────────────────────────┐
-                         │  DSH 宿主进程（Node.js 22/24 / V8）           │
-                         │                                              │
-  dsh-rust-optimize ────▶│  • /projcache    （惰性投影缓存）             │
-                         │  • /persistence  （增量列表索引）             │
-                         │  • /query        （FTS5 检索 + 冷缓存）       │
-                         │  • /history      （窗口化冷历史 + 快速 RPC）  │
-                         │  • /native       （契约验签桥接层）           │
-                         └──────────────────────┬───────────────────────┘
-                                                │ N-API v3（契约验签；缺失/禁用 → 纯 Node 回退）
-                         ┌──────────────────────▼───────────────────────┐
-                         │  dsh-rust-optimize-native (.node)            │
-                         │  • 有界 Tokio (1..2w) + Rayon (1..4)         │
-                         │  • 堆外 Zstd LRU 缓存（对 V8 GC 透明）       │
-                         │  • 内置 SQLite（WAL + FTS5 + frame-store）   │
-                         │  • Linux glibc malloc_trim(0)                │
-                         └──────────────────────┬───────────────────────┘
-                                                │ 100% 兼容上游存储格式
-                         ┌──────────────────────▼───────────────────────┐
-                         │  JSONL/Zstd 日志、session-index.next.sqlite、 │
-                         │  session_projcache/sessions/<id>.json (v3-7) │
-                         └──────────────────────────────────────────────┘
+                         ┌────────────────────────────────────────────────┐
+                         │  DSH 宿主进程（Node.js 22/24 / V8）             │
+                         │                                                │
+                         │  会话优化套件：                                  │
+                         │  • /projcache       （惰性投影缓存）             │
+                         │  • /persistence     （增量列表索引）             │
+                         │  • /query           （FTS5 检索 + 冷缓存）       │
+                         │  • /history         （窗口化冷历史 + 快速 RPC）   │
+  dsh-rust-optimize ────▶│  工具与工作区套件：                              │
+                         │  • /search-tools    （进程内 glob / grep）       │
+                         │  • /subprocess      （堆外环形缓冲 + 异步 spill） │
+                         │  • /file-reference  （堆外 @file 并行索引/打分）  │
+                         │  • /workspace-files （进程内工作区文件搜索）      │
+                         │  • /native          （契约验签桥接层）           │
+                         └───────────────────────┬────────────────────────┘
+                                                 │ N-API（契约 v5；缺失/禁用 → 纯 Node 回退）
+                         ┌───────────────────────▼────────────────────────┐
+                         │  dsh-rust-optimize-native (.node)              │
+                         │  • cgroup 感知 Tokio (1..2w) + Rayon (1..4)    │
+                         │  • Rollout 低占用预设 + 自动 malloc_trim(0)     │
+                         │  • 内嵌 ripgrep crate (ignore/grep-regex/search)│
+                         │  • 堆外 Zstd LRU 与子进程环形缓冲                │
+                         │  • 内置 SQLite（WAL + FTS5 + frame-store）      │
+                         └───────────────────────┬────────────────────────┘
+                                                 │ 100% 兼容上游存储与工具契约
+                         ┌───────────────────────▼────────────────────────┐
+                         │  JSONL/Zstd 日志、session-index.next.sqlite、   │
+                         │  session_projcache、工作区文件树、spill 文件     │
+                         └────────────────────────────────────────────────┘
 ```
 
-### 面向家用机的自适应线程池
+### cgroup 感知与高并发 Rollout 友好的自适应线程池
 
-不像粗暴按 `num_cpus` 拉满线程的原生插件，默认上限兼顾 4 核轻薄本交互流畅度与 64–192 核服务器的内存克制：
+不像粗暴按 `num_cpus` 拉满线程的原生插件，`dsh-rust-optimize` 自动感知 **Linux cgroup v1/v2 CPU 配额**（`/sys/fs/cgroup/cpu.max`、`cpu.cfs_quota_us`），兼顾 4 核轻薄本流畅度、多核服务器克制，以及高密度 Docker/K8s RL Rollout 容器：
 
-| 线程池 | 默认自适应策略 | 4 核笔记本 | 64–192 核服务器 | 手动覆盖 |
-| --- | --- | ---: | ---: | --- |
-| **Tokio 异步工作线程** | `(cpus / 2).clamp(1, 2)` | 2 | 2 | — |
-| **Tokio 阻塞 I/O 池** | `cpus.clamp(2, 4)` | 4 | 4 | — |
-| **Rayon 并行计算池** | `(cpus / 2).clamp(1, 4)` | 2 | 4 | `DSH_RUST_OPTIMIZE_THREADS`（`1..=16`） |
+| 线程池 | 默认自适应策略 | `DSH_RUST_OPTIMIZE_PROFILE=rollout` | 4 核笔记本 | 64–192 核服务器 | 手动覆盖 |
+| --- | --- | --- | ---: | ---: | --- |
+| **Tokio 异步工作线程** | `(cpus / 2).clamp(1, 2)` | `1` | 2 | 2（rollout 为 1） | — |
+| **Tokio 阻塞 I/O 池** | `cpus.clamp(2, 4)` | `2` | 4 | 4（rollout 为 2） | — |
+| **Rayon / 搜索计算池** | `(cpus / 2).clamp(1, 4)` | `(cpus / 2).clamp(1, 2)` | 2 | 4（rollout 为 2） | `DSH_RUST_OPTIMIZE_THREADS`（`1..=16`） |
 
 ---
 
 ## 安全性、可靠性与零风险接入
 
-- **ABI 契约签名防错位**：任何原生调用前都会校验 `nativeContractSignature()`（`v3`）与全部必需符号，彻底杜绝旧版本/错位 `.node` 引发段错误或未定义行为。
+- **ABI 契约签名防错位**：任何原生调用前都会校验 `nativeContractSignature()`（`v5`）与全部必需符号，彻底杜绝旧版本/错位 `.node` 引发段错误或未定义行为。
 - **预编译供应链完整性校验**：每个正式 Release 在 GitHub Actions 自动构建 **Linux x64/arm64 (glibc)**、**macOS arm64/x64**、**Windows x64** 预编译 `.node` 与 `SHA256SUMS.txt`；`postinstall` 下载后必须同时通过 SHA-256 校验与临时文件 `dlopen()` 验签，才原子替换生效。
-- **100% 无损纯 Node.js 回退**：离线、Linux musl 或设置 `DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1` 时，全部 4 个插件无缝降级为纯 Node.js 实现（绝不触发 `loadAll()`，绝不阻塞启动）。三平台 CI 每次均完整验证「原生 / 禁用 / 缺失 `.node`」三种运行模式。
-- **零数据锁定与路径安全**：绝不改动权威 JSONL/Zstd 会话日志，卸载即可无损退回原版；投影缓存默认同步写入上游兼容 v7 JSON，并强制执行 `^[a-zA-Z0-9_-]+$` 路径安全校验与 Unix `0600`/`0700` 私有权限。
+- **100% 无损纯 Node.js 回退**：离线、Linux musl 或设置 `DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1` 时，全部 8 个插件无缝降级为纯 Node.js / 上游原实现（绝不触发 `loadAll()`，绝不阻塞启动）。三平台 CI 每次均完整验证「原生 / 禁用 / 缺失 `.node`」三种运行模式。
+- **零数据锁定与 1:1 行为一致**：绝不改动权威 JSONL/Zstd 会话日志，工具输入输出、错误码、排序与 spill 恢复文件均与上游 1:1 对齐；投影缓存默认同步写入上游兼容 v7 JSON，并强制执行 `^[a-zA-Z0-9_-]+$` 路径安全校验与 Unix `0600`/`0700` 私有权限。
 - **严格 Rust 内存安全门禁**：全 crate 禁用 `unwrap()`、`expect()`、未注释 `unsafe`、`todo!()`、`dbg!()`，CI 强制 `cargo clippy --all-targets -- -D warnings` 零警告通过。
 
 ---
 
 ## 快速开始
 
-一条命令安装到 DSH Profile —— 随包附带的 `cordis.patch.yml` **开箱自动启用全部 4 个 Rust 加速插件**（`projcache`、`persistence`、`query`、`history`），无需手动填写路径；安装时自动拉取并校验对应平台预编译二进制，无需 Rust 工具链：
+一条命令安装到 DSH Profile —— 随包附带的 `cordis.patch.yml` **开箱自动启用全部 8 个 Rust 加速插件**（`projcache`、`persistence`、`query`、`history`、`search-tools`、`subprocess`、`file-reference`、`workspace-files`），无需手动填写路径（缺失可选宿主服务时自动静默跳过）；安装时自动拉取并校验对应平台预编译二进制，无需 Rust 工具链：
 
 ```bash
 dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize

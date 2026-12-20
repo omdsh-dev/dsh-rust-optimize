@@ -1,7 +1,7 @@
 {
   "name": "dsh-rust-optimize",
   "version": "0.3.1",
-  "description": "High-performance Rust N-API acceleration engine and drop-in session optimization plugins (projcache, persistence, query, history) for DeepSeek Harness (DSH)",
+  "description": "High-performance Rust N-API acceleration engine and drop-in DSH optimization plugins (projcache, persistence, query, history, search-tools, subprocess, file-reference, workspace-files) for DeepSeek Harness (DSH)",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./lib/index.js",
@@ -30,6 +30,22 @@
     "./history": {
       "types": "./lib/history.d.ts",
       "default": "./lib/history.js"
+    },
+    "./search-tools": {
+      "types": "./lib/search-tools.d.ts",
+      "default": "./lib/search-tools.js"
+    },
+    "./subprocess": {
+      "types": "./lib/subprocess.d.ts",
+      "default": "./lib/subprocess.js"
+    },
+    "./file-reference": {
+      "types": "./lib/file-reference.d.ts",
+      "default": "./lib/file-reference.js"
+    },
+    "./workspace-files": {
+      "types": "./lib/workspace-files.d.ts",
+      "default": "./lib/workspace-files.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
