@@ -119,13 +119,15 @@ Linux x86_64，Node.js 24，release 构建（单文件 ~48.5 KiB）：
 
 ## 快速开始
 
+一条命令安装到 DSH Profile —— 随包附带的 `cordis.patch.yml` **开箱自动启用全部 4 个 Rust 加速插件**（`projcache`、`persistence`、`query`、`history`），无需手动填写路径；安装时自动拉取并校验对应平台预编译二进制，无需 Rust 工具链：
+
 ```bash
-pnpm add github:omdsh-dev/dsh-rust-optimize
+dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize
 ```
 
-安装时自动拉取并校验对应平台预编译二进制，无需安装 Rust 工具链。
+> 如果是 Desktop 或其他 Profile，将 `web` 替换为对应名称（Desktop 需先完全退出再执行）。若作为独立库或 Monorepo 依赖安装，可直接运行 `pnpm add github:omdsh-dev/dsh-rust-optimize`。
 
-- 👉 **[完整使用与配置指南（`docs/USAGE_ZH.md`）](./docs/USAGE_ZH.md)** — 轻量档 / 满血档 `cordis.patch.yml` 模板、Linux 黄金启动参数、全量配置项、环境变量、编程 API 与排查指南。
+- 👉 **[完整使用与配置指南（`docs/USAGE_ZH.md`）](./docs/USAGE_ZH.md)** — 4 件套自动激活说明、按需覆盖/禁用单项插件、Linux 黄金启动参数、全量配置项、环境变量、编程 API 与排查指南。
 - 👉 **[贡献指南（`CONTRIBUTING_ZH.md`）](./CONTRIBUTING_ZH.md)** — 本地源码编译、PR 必跑门禁与发版流程。
 - 👉 **[安全政策（`SECURITY.md`）](./SECURITY.md)** — 安全边界说明与私密漏洞披露渠道。
 

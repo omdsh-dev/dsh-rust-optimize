@@ -8,11 +8,20 @@ This guide covers installing `dsh-rust-optimize`, enabling its four Cordis plugi
 
 ## 1. Installation
 
-### Option A — Prebuilt Binaries (Zero Rust Toolchain Required)
+### Option A — One-Command DSH Profile Bundle Install (Recommended, Zero Rust Toolchain)
+
+Install directly into your DSH profile (e.g. `web`, `desktop`, `tui`):
 
 ```bash
-pnpm add github:omdsh-dev/dsh-rust-optimize
+dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize
 ```
+
+This single command:
+1. Verifies DSH compatibility (`engines.dsh`: `>=0.3.0-rc.1 <=0.3.0`).
+2. Downloads and verifies the prebuilt native `.node` binary during `postinstall` (no Rust toolchain needed).
+3. Automatically registers the package's built-in [`cordis.patch.yml`](../cordis.patch.yml), **activating all 4 Rust acceleration plugins (`projcache`, `persistence`, `query`, `history`) out of the box** using DSH's cross-platform `dshHomePath(...)` helper — no manual path configuration required.
+
+> For standalone Node / monorepo consumption, install with `pnpm add github:omdsh-dev/dsh-rust-optimize`.
 
 During `postinstall`, [`scripts/fetch-prebuilt.mjs`](../scripts/fetch-prebuilt.mjs) automatically downloads the matching prebuilt `.node` addon from [GitHub Releases](https://github.com/omdsh-dev/dsh-rust-optimize/releases) for:
 - `linux-x64` (glibc), `linux-arm64` (glibc)
@@ -56,30 +65,46 @@ pnpm test
 
 ---
 
-## 2. Configure in Your DSH Profile (`cordis.patch.yml`)
+## 2. DSH Profile Configuration (`cordis.patch.yml`)
 
-> Replace `~/.dsh` in the snippets below with your actual `$DSH_HOME` absolute path.
+### Default Behavior: Full 4-Plugin Suite Auto-Activated
 
-### Minimal Setup — Lazy Projection Cache Only (`projcache`)
+When installed via `dsh plugin --profile <name> add github:omdsh-dev/dsh-rust-optimize`, the bundled [`cordis.patch.yml`](../cordis.patch.yml) **already mounts all 4 plugins automatically** — you do **not** need to edit your profile's `cordis.patch.yml` to get the full memory & speed improvements:
 
-Swap the stock `session-projection-cache` to eliminate the `O(N)` startup `loadAll()` spike while staying 100% compatible with upstream per-session JSON files:
+| Bundle Row ID | Plugin | What It Replaces / Adds |
+| --- | --- | --- |
+| `session-projection-cache-rust` | `dsh-rust-optimize/projcache` | Replaces `session-projection-cache` (lazy `O(1)` Zstd SQLite + 32 MiB off-heap LRU) |
+| `session-persistence-rust` | `dsh-rust-optimize/persistence` | Replaces `session-persistence-jsonl` (incremental Rayon index on `session-index.next.sqlite`) |
+| `session-query-rust` | `dsh-rust-optimize/query` | Replaces `session-query-sqlite` (lazy `openAt: first-search` Rust FTS5 + 64 MiB Zstd cold cache) |
+| `session-history-rust` | `dsh-rust-optimize/history` | Adds reverse-windowed cold history, shared `zstd_frames` store, and fast cold metadata RPCs |
+
+`session-persistence-rust` and `session-history-rust` both point to `dshHomePath('session-index.next.sqlite')` and automatically share a **single ref-counted Rust SQLite connection** (`NativeSessionIndexStore`). On headless profiles without `sessionController`, `session-history-rust` stays cleanly idle.
+
+### Customizing Settings or Disabling an Individual Plugin
+
+To tune a setting (for example, switching `projcache` to SQLite-only compact mode with `mirrorJsonFiles: false`, or disabling one specific plugin while keeping the others), add an override to your profile's `cordis.patch.yml` (loaded after installed bundles). Remember Cordis replaces a row's entire `config` block when overridden, so restate the keys you want to keep:
 
 ```yaml
-- id: session-projection-cache
-  disabled: true
-- insert:
-    - id: session-projection-cache-rust
-      name: "dsh-rust-optimize/projcache"
-      config:
-        writeEveryEvents: 200
-        writeIntervalMs: 5000
-        # Keep true for upstream JSON mirror compatibility; set false for SQLite-only compact storage:
-        mirrorJsonFiles: true
+# Example A: enable SQLite-only compact projection cache (reclaims ~98% disk space)
+- id: session-projection-cache-rust
+  config:
+    writeEveryEvents: 200
+    writeIntervalMs: 5000
+    hotCacheSize: 64
+    offHeapMaxBytes: 33554432
+    mirrorJsonFiles: false
+
+# Example B: disable full-text search SQLite while keeping the 64 MiB off-heap cold cache
+# - id: session-query-rust
+#   config:
+#     path: ':memory:'
+#     openAt: never
+#     coldCacheMaxBytes: 67108864
 ```
 
-### Full Suite — Recommended for 1,000+ Sessions
+### Manual Wiring (Without Auto-Bundle Patch)
 
-Enable all four plugins (`projcache`, `persistence`, `query`, `history`). When `persistence` and `history` point to the same `indexPath`, they automatically share a single ref-counted Rust SQLite handle (`NativeSessionIndexStore`):
+If you wire plugins manually inside a custom Cordis composition instead of installing `dsh-rust-optimize` as a DSH bundle, copy the exact 4-plugin block from [`cordis.patch.yml`](../cordis.patch.yml):
 
 ```yaml
 # 1. Lazy Rust/SQLite+Zstd projection cache
@@ -98,28 +123,33 @@ Enable all four plugins (`projcache`, `persistence`, `query`, `history`). When `
 - id: session-persistence-jsonl
   disabled: true
 - insert:
-    - id: session-persistence-index
+    - id: session-persistence-rust
       name: "dsh-rust-optimize/persistence"
       config:
-        root: ~/.dsh/sessions-jsonl
-        corpusRoot: ~/.dsh/sessions-jsonl
-        indexPath: ~/.dsh/session-index.next.sqlite
+        root: !!js dshHomePath('sessions')
+        corpusRoot: !!js dshHomePath('sessions')
+        indexPath: !!js dshHomePath('session-index.next.sqlite')
 
 # 3. Off-event-loop Rust FTS5 search + off-heap Zstd cold cache
+- id: session-query-sqlite
+  disabled: true
 - insert:
-    - id: session-query-sqlite
+    - id: session-query-rust
       name: "dsh-rust-optimize/query"
+      config:
+        path: !!js dshHomePath('session-search.sqlite')
+        openAt: first-search
+        coldCacheMaxBytes: 67108864
 
 # 4. Reverse windowed cold history + shared zstd_frames store + fast cold RPCs
 - insert:
-    - id: session-history-fast
+    - id: session-history-rust
       name: "dsh-rust-optimize/history"
       config:
-        cacheRoot: ~/.dsh/storages/session_projcache/sessions
-        indexPath: ~/.dsh/session-index.next.sqlite
+        cacheRoot: !!js dshHomePath('storages', 'session_projcache', 'sessions')
+        indexPath: !!js dshHomePath('session-index.next.sqlite')
         openingMaxMessages: 200
         maxOpeningBytes: 524288
-        activation: eager
 ```
 
 ---
@@ -178,12 +208,12 @@ Extends upstream `@deepseek-ai/dsh-session-query-sqlite` `Config` with:
 | --- | --- | --- |
 | `cacheRoot` | — | Path to `<storageRoot>/session_projcache/sessions` |
 | `indexPath` | — | Shared `session-index.next.sqlite` path for `zstd_frames` spans |
-| `openingMaxMessages` | `200` | Maximum messages loaded in the initial cold opening window |
-| `maxOpeningBytes` | `524288` (512 KiB) | Byte cap for the initial cold opening window |
+| `openingMaxMessages` | `500` (bundle sets `200`) | Maximum messages loaded in the initial cold opening window |
+| `maxOpeningBytes` | `0` (bundle sets `524288`) | Byte cap for the initial cold opening window (`0` = unlimited) |
 | `maxWindowEvents` | `40000` | Hard cap on events decoded per windowed read |
 | `maxWindowBytes` | `268435456` (256 MiB) | Hard cap on decompressed bytes per windowed read |
 | `buildFramesOnOpen` | `false` | Whether to eagerly build `zstd_frames` spans on first open |
-| `activation` | `"eager"` | Cold-history activation strategy |
+| `activation` | `"on-prompt"` | Cold-history Agent activation strategy (`"on-prompt"` or `"eager"`) |
 
 ---
 

@@ -8,11 +8,20 @@
 
 ## 1. 安装
 
-### 方式 A：预编译二进制安装（无需 Rust 工具链）
+### 方式 A：一条命令安装为 DSH Profile 组合包（推荐，无需 Rust 工具链）
+
+直接安装到目标 DSH Profile（如 `web`、`desktop`、`tui`）：
 
 ```bash
-pnpm add github:omdsh-dev/dsh-rust-optimize
+dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize
 ```
+
+这一条命令会自动完成三件事：
+1. 校验当前 DSH 版本兼容性（`engines.dsh`：`>=0.3.0-rc.1 <=0.3.0`）。
+2. 在 `postinstall` 阶段自动下载并校验对应平台的预编译 `.node` 原生二进制（无需安装 Rust 工具链）。
+3. 自动加载随包附带的 [`cordis.patch.yml`](../cordis.patch.yml)，通过 DSH 内置跨平台 `dshHomePath(...)` **开箱自动启用全部 4 个 Rust 加速插件（`projcache`、`persistence`、`query`、`history`）**，无需手动填写任何路径。
+
+> 若作为独立 Node 库或 Monorepo 依赖使用，运行 `pnpm add github:omdsh-dev/dsh-rust-optimize`。
 
 执行 `postinstall` 时，[`scripts/fetch-prebuilt.mjs`](../scripts/fetch-prebuilt.mjs) 会自动从 [GitHub Releases](https://github.com/omdsh-dev/dsh-rust-optimize/releases) 下载对应平台的预编译 `.node`：
 - `linux-x64`（glibc）、`linux-arm64`（glibc）
@@ -58,28 +67,44 @@ pnpm test
 
 ## 2. 在 DSH Profile 中配置（`cordis.patch.yml`）
 
-> 请将下方示例中的 `~/.dsh` 替换为你实际的 `$DSH_HOME` 绝对路径。
+### 默认行为：4 件套全自动激活（无需手动配置）
 
-### 轻量档：仅启用惰性投影缓存（`projcache`）
+通过 `dsh plugin --profile <name> add github:omdsh-dev/dsh-rust-optimize` 安装后，随包自带的 [`cordis.patch.yml`](../cordis.patch.yml) **已经自动挂载全部 4 个插件**，开箱即可获得完整的内存与速度收益，**不需要**手动去改 Profile 里的 `cordis.patch.yml`：
 
-只需替换默认的 `session-projection-cache`，立刻消除启动期 `O(N)` 全量加载尖峰，同时默认保持上游单文件 JSON 镜像兼容：
+| 组合包行 ID | 挂载插件 | 作用与替换关系 |
+| --- | --- | --- |
+| `session-projection-cache-rust` | `dsh-rust-optimize/projcache` | 替换 `session-projection-cache`（惰性 `O(1)` Zstd SQLite + 32 MiB 堆外 LRU） |
+| `session-persistence-rust` | `dsh-rust-optimize/persistence` | 替换 `session-persistence-jsonl`（Rayon 增量索引，落盘 `session-index.next.sqlite`） |
+| `session-query-rust` | `dsh-rust-optimize/query` | 替换 `session-query-sqlite`（`openAt: first-search` 惰性 Rust FTS5 + 64 MiB 堆外冷缓存） |
+| `session-history-rust` | `dsh-rust-optimize/history` | 新增反向窗口冷历史读取、共享 `zstd_frames` 存储与冷会话元数据快速 RPC |
+
+其中 `session-persistence-rust` 与 `session-history-rust` 均指向 `dshHomePath('session-index.next.sqlite')`，自动通过引用计数复用**唯一一条 Rust SQLite 连接**（`NativeSessionIndexStore`）。在没有 `sessionController` 的 headless Profile 中，`session-history-rust` 会静默保持休眠，零副作用。
+
+### 按需覆盖参数或关闭单个插件
+
+如需微调某项参数（例如关闭上游散 JSON 镜像 `mirrorJsonFiles: false` 以省 ~98% 磁盘，或按需停用其中某一个插件），只需在你自己 Profile 的 `cordis.patch.yml`（优先级高于组合包层）里按行 ID 覆盖。注意 Cordis 覆盖 `config` 时是整块替换而非深合并，需保留所需字段：
 
 ```yaml
-- id: session-projection-cache
-  disabled: true
-- insert:
-    - id: session-projection-cache-rust
-      name: "dsh-rust-optimize/projcache"
-      config:
-        writeEveryEvents: 200
-        writeIntervalMs: 5000
-        # 保持 true 与上游单文件 JSON 完全兼容；若希望纯 SQLite 省磁盘可改为 false：
-        mirrorJsonFiles: true
+# 示例 A：开启纯 SQLite 紧凑投影缓存（省 ~98% 投影缓存磁盘空间）
+- id: session-projection-cache-rust
+  config:
+    writeEveryEvents: 200
+    writeIntervalMs: 5000
+    hotCacheSize: 64
+    offHeapMaxBytes: 33554432
+    mirrorJsonFiles: false
+
+# 示例 B：关闭全文检索 SQLite，仅保留 64 MiB 堆外 Zstd 冷会话缓存
+# - id: session-query-rust
+#   config:
+#     path: ':memory:'
+#     openAt: never
+#     coldCacheMaxBytes: 67108864
 ```
 
-### 满血档：4 件套全开（推荐 1,000+ 会话用户）
+### 手动编排（不走 DSH Bundle 自动加载时）
 
-启用全部 4 个插件（当 `persistence` 与 `history` 指向同一个 `indexPath` 时，自动通过引用计数复用唯一一条 Rust SQLite 连接）：
+如果在自定义 Cordis 编排中手动引用 `dsh-rust-optimize`，直接复用 [`cordis.patch.yml`](../cordis.patch.yml) 的 4 件套配置即可：
 
 ```yaml
 # 1. 惰性 Rust/SQLite+Zstd 投影缓存
@@ -98,28 +123,33 @@ pnpm test
 - id: session-persistence-jsonl
   disabled: true
 - insert:
-    - id: session-persistence-index
+    - id: session-persistence-rust
       name: "dsh-rust-optimize/persistence"
       config:
-        root: ~/.dsh/sessions-jsonl
-        corpusRoot: ~/.dsh/sessions-jsonl
-        indexPath: ~/.dsh/session-index.next.sqlite
+        root: !!js dshHomePath('sessions')
+        corpusRoot: !!js dshHomePath('sessions')
+        indexPath: !!js dshHomePath('session-index.next.sqlite')
 
 # 3. 脱离事件循环的 Rust FTS5 全文检索 + 堆外 Zstd 冷会话缓存
+- id: session-query-sqlite
+  disabled: true
 - insert:
-    - id: session-query-sqlite
+    - id: session-query-rust
       name: "dsh-rust-optimize/query"
+      config:
+        path: !!js dshHomePath('session-search.sqlite')
+        openAt: first-search
+        coldCacheMaxBytes: 67108864
 
 # 4. 反向窗口冷历史读取 + 共享 zstd_frames 索引 + 冷 RPC 快速路径
 - insert:
-    - id: session-history-fast
+    - id: session-history-rust
       name: "dsh-rust-optimize/history"
       config:
-        cacheRoot: ~/.dsh/storages/session_projcache/sessions
-        indexPath: ~/.dsh/session-index.next.sqlite
+        cacheRoot: !!js dshHomePath('storages', 'session_projcache', 'sessions')
+        indexPath: !!js dshHomePath('session-index.next.sqlite')
         openingMaxMessages: 200
         maxOpeningBytes: 524288
-        activation: eager
 ```
 
 ---
@@ -178,12 +208,12 @@ node apps/cli/lib/bin.js web                      # 纯 Node 24 预编译 ESM �
 | --- | --- | --- |
 | `cacheRoot` | — | `<storageRoot>/session_projcache/sessions` 路径 |
 | `indexPath` | — | 与 `persistence` 共享的 `session-index.next.sqlite` 路径 |
-| `openingMaxMessages` | `200` | 首屏窗口最多读取的消息条数 |
-| `maxOpeningBytes` | `524288`（512 KiB） | 首屏窗口读取字节上限 |
+| `openingMaxMessages` | `500`（组合包设为 `200`） | 首屏窗口最多读取的消息条数 |
+| `maxOpeningBytes` | `0`（组合包设为 `524288`） | 首屏窗口读取字节上限（`0` 表示不限） |
 | `maxWindowEvents` | `40000` | 单次窗口读取最多解码的事件数 |
 | `maxWindowBytes` | `268435456`（256 MiB） | 单次窗口读取最多解压字节数 |
 | `buildFramesOnOpen` | `false` | 首次打开冷会话时是否立即构建 `zstd_frames` 跨度表 |
-| `activation` | `"eager"` | 冷历史快速路径激活策略 |
+| `activation` | `"on-prompt"` | 冷历史 Agent 激活策略（`"on-prompt"` 或 `"eager"`） |
 
 ---
 

@@ -119,13 +119,15 @@ Most native modules blindly spawn `num_cpus` threads—spinning up laptop fans o
 
 ## Get Started
 
+Install into your DSH profile in one command — `cordis.patch.yml` **automatically enables all 4 Rust acceleration plugins** (`projcache`, `persistence`, `query`, `history`) out of the box with zero manual path editing, and `postinstall` automatically fetches & verifies the prebuilt native binary:
+
 ```bash
-pnpm add github:omdsh-dev/dsh-rust-optimize
+dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize
 ```
 
-Prebuilt binaries are downloaded and verified automatically—no Rust toolchain required.
+> Using `--profile desktop` or another profile? Replace `web` with your profile name (for Desktop, quit the app first). For monorepo/programmatic usage, run `pnpm add github:omdsh-dev/dsh-rust-optimize`.
 
-- 👉 **[Usage & Configuration Guide (`docs/USAGE.md`)](./docs/USAGE.md)** — Minimal & full-suite `cordis.patch.yml` templates, Linux memory flags, all options, environment variables, and programmatic API.
+- 👉 **[Usage & Configuration Guide (`docs/USAGE.md`)](./docs/USAGE.md)** — Auto-activated bundle details, per-plugin overrides, Linux memory flags, all config options, environment variables, and programmatic API.
 - 👉 **[Contributing Guide (`CONTRIBUTING.md`)](./CONTRIBUTING.md)** — Local Rust/TS build, pre-PR verification gates, and release workflow.
 - 👉 **[Security Policy (`SECURITY.md`)](./SECURITY.md)** — Security boundaries and private vulnerability reporting.
 
