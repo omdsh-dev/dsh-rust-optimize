@@ -77,11 +77,12 @@ describe("search-tools argument parsing & helpers", () => {
   });
 
   it("relativizes workdir-internal absolute paths and preserves external paths", () => {
-    const workdir = "/tmp/dsh-workdir-test";
-    expect(toWorkdirRelative("src/a.ts", workdir)).toBe("src/a.ts");
-    expect(toWorkdirRelative("/tmp/dsh-workdir-test/src/a.ts", workdir)).toBe("src/a.ts");
-    expect(toWorkdirRelative("/tmp/dsh-workdir-test", workdir)).toBe(".");
-    expect(toWorkdirRelative("/tmp/other/a.ts", workdir)).toBe("/tmp/other/a.ts");
+    const workdir = join(tmpdir(), "dsh-workdir-test");
+    const external = join(tmpdir(), "dsh-other-dir", "a.ts");
+    expect(toWorkdirRelative(join("src", "a.ts"), workdir)).toBe(join("src", "a.ts"));
+    expect(toWorkdirRelative(join(workdir, "src", "a.ts"), workdir)).toBe(join("src", "a.ts"));
+    expect(toWorkdirRelative(workdir, workdir)).toBe(".");
+    expect(toWorkdirRelative(external, workdir)).toBe(external);
   });
 });
 
@@ -292,6 +293,29 @@ describe("Rust search-tools differential parity against ripgrep", () => {
     const ctx = createMockCtx(root);
     const ac = new AbortController();
 
+    const sortKey = (m: { path: string; lineNumber: number; line: string }): string =>
+      `${m.path}:${m.lineNumber}:${m.line}`;
+
+    // 1. Default grep (no `include`): respects .gitignore, skips hidden & binary files.
+    const defaultRes = await executeNativeGrep(
+      ctx,
+      { name: "grep", arguments: { pattern: "needle" }, agent: {}, signal: ac.signal },
+      20_000_000,
+      65_536,
+    );
+    expect(defaultRes?.isError).toBe(false);
+    const defaultMatches = (
+      defaultRes?.value as { matches: Array<{ path: string; lineNumber: number; line: string }> }
+    ).matches;
+    expect(defaultMatches.map(sortKey).sort()).toEqual([
+      `${join("src", "app.js")}:1:needle js`,
+      `${join("src", "app.ts")}:2:needle first`,
+      `${join("src", "app.ts")}:3:needle second`,
+      `${join("src", "latin.ts")}:1:(line is not valid UTF-8)`,
+    ]);
+
+    // 2. Grep with `include: "*.ts"`: matches ripgrep's exact `--glob=*.ts` override semantics
+    //    (whitelist globs take precedence over .gitignore/hidden, while excluding *.js and binary files).
     const res = await executeNativeGrep(
       ctx,
       {
@@ -307,9 +331,6 @@ describe("Rust search-tools differential parity against ripgrep", () => {
     const matches = (
       res?.value as { matches: Array<{ path: string; lineNumber: number; line: string }> }
     ).matches;
-
-    const sortKey = (m: { path: string; lineNumber: number; line: string }): string =>
-      `${m.path}:${m.lineNumber}:${m.line}`;
 
     if (SYSTEM_RG !== undefined) {
       const rgOut = execFileSync(
@@ -344,6 +365,8 @@ describe("Rust search-tools differential parity against ripgrep", () => {
       expect(matches.map(sortKey).sort()).toEqual(rgMatches.map(sortKey).sort());
     } else {
       expect(matches.map(sortKey).sort()).toEqual([
+        ".hidden.ts:1:needle hidden",
+        "ignored.ts:1:needle ignored",
         `${join("src", "app.ts")}:2:needle first`,
         `${join("src", "app.ts")}:3:needle second`,
         `${join("src", "latin.ts")}:1:(line is not valid UTF-8)`,
