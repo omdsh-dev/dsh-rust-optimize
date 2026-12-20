@@ -112,7 +112,7 @@ export function parseGithubRepo(repoUrl) {
     const match = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/i.exec(repoUrl.trim());
     if (match) return match[1];
   }
-  return "NolanHo/dsh-rust-optimize";
+  return "omdsh-dev/dsh-rust-optimize";
 }
 
 function logInfo(message) {

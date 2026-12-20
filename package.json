@@ -1,6 +1,6 @@
 {
   "name": "dsh-rust-optimize",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "High-performance Rust N-API acceleration engine and drop-in session optimization plugins (projcache, persistence, query, history) for DeepSeek Harness (DSH)",
   "license": "Apache-2.0",
   "type": "module",
@@ -113,6 +113,6 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/NolanHo/dsh-rust-optimize.git"
+    "url": "https://github.com/omdsh-dev/dsh-rust-optimize.git"
   }
 }

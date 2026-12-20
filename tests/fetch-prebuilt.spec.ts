@@ -21,7 +21,7 @@ function makeTempPkg(version = "0.2.0"): string {
     JSON.stringify({
       name: "dsh-rust-optimize",
       version,
-      repository: { type: "git", url: "https://github.com/NolanHo/dsh-rust-optimize.git" },
+      repository: { type: "git", url: "https://github.com/omdsh-dev/dsh-rust-optimize.git" },
     }),
   );
   return dir;
@@ -90,8 +90,8 @@ describe("fetch-prebuilt", () => {
     expect(existsSync(dest)).toBe(true);
     expect(readFileSync(dest)).toEqual(payload);
     expect(requestedUrls).toEqual([
-      "https://github.com/NolanHo/dsh-rust-optimize/releases/download/v0.2.0/SHA256SUMS.txt",
-      "https://github.com/NolanHo/dsh-rust-optimize/releases/download/v0.2.0/dsh_rust_optimize.linux-arm64.node",
+      "https://github.com/omdsh-dev/dsh-rust-optimize/releases/download/v0.2.0/SHA256SUMS.txt",
+      "https://github.com/omdsh-dev/dsh-rust-optimize/releases/download/v0.2.0/dsh_rust_optimize.linux-arm64.node",
     ]);
   });
 
