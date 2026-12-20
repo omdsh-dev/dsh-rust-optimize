@@ -500,19 +500,19 @@ fn run_glob_sync_impl(
     } else {
         walk_root.as_path()
     };
-    let overrides = match build_glob_overrides(override_base, &options.pattern, explicit_path.is_some())
-    {
-        Ok(ov) => ov,
-        Err(msg) => {
-            return NativeGlobResult {
-                status: "invalid_pattern".to_owned(),
-                paths: Vec::new(),
-                incomplete: None,
-                error_message: Some(msg),
-                raw_bytes: 0.0,
-            };
-        }
-    };
+    let overrides =
+        match build_glob_overrides(override_base, &options.pattern, explicit_path.is_some()) {
+            Ok(ov) => ov,
+            Err(msg) => {
+                return NativeGlobResult {
+                    status: "invalid_pattern".to_owned(),
+                    paths: Vec::new(),
+                    incomplete: None,
+                    error_message: Some(msg),
+                    raw_bytes: 0.0,
+                };
+            }
+        };
 
     // Match ripgrep's `!**/.git` + `!**/.git/**` when the explicit target itself
     // sits at or inside a VCS directory (as long as the target exists).
@@ -618,10 +618,7 @@ fn run_glob_sync_impl(
                             overflowed_ref.store(true, Ordering::Relaxed);
                             return WalkState::Quit;
                         }
-                        let mtime = dent
-                            .metadata()
-                            .map(|m| entry_mtime_nanos(&m))
-                            .unwrap_or(0);
+                        let mtime = dent.metadata().map(|m| entry_mtime_nanos(&m)).unwrap_or(0);
                         local_entries.push((mtime, display));
                         local_entries.flush_if_needed(1024);
                     }
@@ -660,9 +657,7 @@ fn run_glob_sync_impl(
     }
 
     let mut collected = entries.into_inner().unwrap_or_default();
-    let stderr_collector = stderr
-        .into_inner()
-        .unwrap_or_else(|e| e.into_inner());
+    let stderr_collector = stderr.into_inner().unwrap_or_else(|e| e.into_inner());
     let has_errors = !stderr_collector.is_empty();
     let stderr_text = stderr_collector.into_excerpt();
 
@@ -713,10 +708,7 @@ impl Sink for GrepLineSink<'_> {
         _searcher: &grep_searcher::Searcher,
         mat: &SinkMatch<'_>,
     ) -> std::result::Result<bool, Self::Error> {
-        if self
-            .cancel_flag
-            .is_some_and(|f| f.load(Ordering::Relaxed))
-        {
+        if self.cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
             self.aborted.store(true, Ordering::Relaxed);
             return Ok(false);
         }
@@ -745,7 +737,9 @@ impl Sink for GrepLineSink<'_> {
         if !self.file_started {
             self.file_started = true;
             // Approximate `begin` + `end` framing records for this file.
-            added = added.saturating_add(160).saturating_add(self.raw_path_len * 2);
+            added = added
+                .saturating_add(160)
+                .saturating_add(self.raw_path_len * 2);
         }
         let prev = self.raw_bytes.fetch_add(added, Ordering::Relaxed);
         if prev.saturating_add(added) > self.max_raw_bytes {
@@ -954,7 +948,8 @@ fn run_grep_sync_impl(
                             cancel_flag,
                             file_started: false,
                         };
-                        if let Err(err) = searcher.search_path(matcher_ref, dent.path(), &mut sink) {
+                        if let Err(err) = searcher.search_path(matcher_ref, dent.path(), &mut sink)
+                        {
                             local_errors.push(format!("{}: {err}", dent.path().display()));
                         }
                         if aborted_ref.load(Ordering::Relaxed)
@@ -1005,9 +1000,7 @@ fn run_grep_sync_impl(
     }
 
     let collected = matches.into_inner().unwrap_or_default();
-    let stderr_collector = stderr
-        .into_inner()
-        .unwrap_or_else(|e| e.into_inner());
+    let stderr_collector = stderr.into_inner().unwrap_or_else(|e| e.into_inner());
     let has_errors = !stderr_collector.is_empty();
     let stderr_text = stderr_collector.into_excerpt();
 
@@ -1065,10 +1058,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "dsh-ropt-{prefix}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("dsh-ropt-{prefix}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir)?;
         Ok(dir)
     }
@@ -1105,7 +1096,10 @@ mod tests {
         assert!(res.paths.iter().all(|p| !p.contains(".git")));
         let idx_a = res.paths.iter().position(|p| p.ends_with("a.ts"));
         let idx_b = res.paths.iter().position(|p| p.ends_with("b.ts"));
-        assert!(idx_a < idx_b, "expected a.ts before b.ts in ascending mtime order");
+        assert!(
+            idx_a < idx_b,
+            "expected a.ts before b.ts in ascending mtime order"
+        );
         Ok(())
     }
 

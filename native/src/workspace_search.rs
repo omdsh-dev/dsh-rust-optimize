@@ -494,16 +494,15 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "dsh-ropt-{prefix}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("dsh-ropt-{prefix}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir)?;
         Ok(dir)
     }
 
     #[test]
-    fn workspace_search_infers_ancestors_sorts_shallow_first_and_respects_flags() -> std::io::Result<()> {
+    fn workspace_search_infers_ancestors_sorts_shallow_first_and_respects_flags(
+    ) -> std::io::Result<()> {
         let root = make_temp_dir("wssearch")?;
         fs::create_dir_all(root.join(".git"))?;
         fs::create_dir_all(root.join("src/widget/sub"))?;

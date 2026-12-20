@@ -303,7 +303,8 @@ static POOL: OnceLock<std::result::Result<rayon::ThreadPool, String>> = OnceLock
 pub(crate) fn pool_ref() -> std::result::Result<&'static rayon::ThreadPool, String> {
     let entry = POOL.get_or_init(|| {
         let cpus = detect_effective_cpus();
-        let rollout = is_rollout_profile(std::env::var("DSH_RUST_OPTIMIZE_PROFILE").ok().as_deref());
+        let rollout =
+            is_rollout_profile(std::env::var("DSH_RUST_OPTIMIZE_PROFILE").ok().as_deref());
         let env_override = std::env::var("DSH_RUST_OPTIMIZE_THREADS").ok();
         let threads = resolve_rayon_threads(cpus, env_override.as_deref(), rollout);
         rayon::ThreadPoolBuilder::new()

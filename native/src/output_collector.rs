@@ -398,7 +398,10 @@ impl CollectorInner {
                     return None;
                 }
                 if guard.sealed {
-                    return guard.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+                    return guard
+                        .path
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned());
                 }
             }
         }
@@ -417,16 +420,9 @@ impl CollectorInner {
                     rt.enqueue_discard();
                 }
             } else if let Some(ref spill_dir) = self.spill_dir {
-                let rt = self
-                    .spill_rt
-                    .get_or_insert_with(SpillRuntime::new)
-                    .clone();
+                let rt = self.spill_rt.get_or_insert_with(SpillRuntime::new).clone();
                 // Check if a background write already failed.
-                let already_failed = rt
-                    .state
-                    .lock()
-                    .map(|g| g.discarded)
-                    .unwrap_or(false);
+                let already_failed = rt.state.lock().map(|g| g.discarded).unwrap_or(false);
                 if already_failed {
                     self.spill_disabled = true;
                     self.advertised_spill_path = None;
@@ -681,10 +677,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "dsh-ropt-{prefix}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("dsh-ropt-{prefix}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir)?;
         Ok(dir)
     }

@@ -316,7 +316,8 @@ fn scan_workspace_bfs(
 
         let mut next_frontier: Vec<(PathBuf, String)> = Vec::new();
         for ((abs_dir, rel_dir), children_res) in frontier.into_iter().zip(level_results) {
-            let children = children_res.map_err(|e| format!("failed to read workspace root: {e}"))?;
+            let children =
+                children_res.map_err(|e| format!("failed to read workspace root: {e}"))?;
             for child in children {
                 if indexed.len() >= max_entries {
                     break;
@@ -477,10 +478,7 @@ impl NativeFileReferenceIndex {
     /// Return whether an initial index snapshot has been populated.
     #[napi]
     pub fn has_index(&self) -> bool {
-        self.entries
-            .read()
-            .map(|g| g.is_some())
-            .unwrap_or(false)
+        self.entries.read().map(|g| g.is_some()).unwrap_or(false)
     }
 
     /// Return the current number of indexed entries (0 before initial build).
@@ -568,10 +566,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "dsh-ropt-{prefix}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("dsh-ropt-{prefix}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir)?;
         Ok(dir)
     }
@@ -593,8 +589,8 @@ mod tests {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let entries = scan_workspace_bfs(&root, 50_000, &excluded, None)
-            .map_err(std::io::Error::other)?;
+        let entries =
+            scan_workspace_bfs(&root, 50_000, &excluded, None).map_err(std::io::Error::other)?;
         let _ = fs::remove_dir_all(&root);
 
         assert!(entries.iter().all(|e| !e.path.contains("node_modules")));
