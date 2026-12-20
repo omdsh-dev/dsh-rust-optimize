@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="376" viewBox="0 0 920 376" role="img" aria-label="dsh-rust-optimize performance and memory benchmarks">
+  <defs>
+    <linearGradient id="rustGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ea580c" />
+      <stop offset="100%" stop-color="#f97316" />
+    </linearGradient>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0.5" y="0.5" width="919" height="375" rx="12" fill="#ffffff" stroke="#d0d7de" />
+  <text x="24" y="34" class="sans" font-size="18" font-weight="700" fill="#1f2328">dsh-rust-optimize Benchmarks</text>
+  <text x="24" y="54" class="sans" font-size="12" fill="#59636e">Lower is better · Bar lengths are strictly proportional to measured values</text>
+  <rect x="508" y="21" width="11" height="11" rx="2.5" fill="#9aa4b2" />
+  <text x="525" y="30" class="sans" font-size="12" fill="#59636e">Stock JS / tsx Baseline</text>
+  <rect x="676" y="21" width="11" height="11" rx="2.5" fill="url(#rustGrad)" />
+  <text x="693" y="30" class="sans" font-size="12" font-weight="600" fill="#1f2328">dsh-rust-optimize (Rust N-API v3)</text>
+  <g transform="translate(24, 74)">
+    <rect x="0" y="0" width="424" height="266" rx="10" fill="#f6f8fa" stroke="#d8dee4" />
+    <text x="18" y="27" class="sans" font-size="14" font-weight="700" fill="#1f2328">Production Footprint</text>
+    <text x="18" y="44" class="sans" font-size="11.5" fill="#59636e">11,600+ persisted sessions · DSH Web</text>
+    <line x1="18" y1="56" x2="406" y2="56" stroke="#d8dee4" stroke-width="1" />
+    <text x="18" y="76" class="sans" font-size="12.5" font-weight="600" fill="#1f2328">Steady Memory (VmRSS)</text>
+    <rect x="340.0" y="63" width="66.0" height="18" rx="9" fill="#dafbe1" stroke="#82d896" stroke-width="1" />
+    <text x="373.0" y="75.5" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#116329">-68.5%</text>
+    <rect x="18" y="84" width="296" height="12" rx="4" fill="#9aa4b2" />
+    <text x="406" y="93.5" text-anchor="end" class="mono" font-size="11" fill="#59636e">2,083 MB</text>
+    <rect x="18" y="100" width="296" height="12" rx="4" fill="#eaeef2" />
+    <rect x="18" y="100" width="94.1" height="12" rx="4" fill="url(#rustGrad)" />
+    <text x="406" y="109.5" text-anchor="end" class="mono" font-size="11" font-weight="700" fill="#c2410c">657–668 MB</text>
+    <text x="18" y="139" class="sans" font-size="12.5" font-weight="600" fill="#1f2328">Boot Peak (VmHWM)</text>
+    <rect x="340.0" y="126" width="66.0" height="18" rx="9" fill="#dafbe1" stroke="#82d896" stroke-width="1" />
+    <text x="373.0" y="138.5" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#116329">-69.6%</text>
+    <rect x="18" y="147" width="296" height="12" rx="4" fill="#9aa4b2" />
+    <text x="406" y="156.5" text-anchor="end" class="mono" font-size="11" fill="#59636e">5,268 MB</text>
+    <rect x="18" y="163" width="296" height="12" rx="4" fill="#eaeef2" />
+    <rect x="18" y="163" width="89.9" height="12" rx="4" fill="url(#rustGrad)" />
+    <text x="406" y="172.5" text-anchor="end" class="mono" font-size="11" font-weight="700" fill="#c2410c">1,600 MB</text>
+    <text x="18" y="202" class="sans" font-size="12.5" font-weight="600" fill="#1f2328">ProjCache Disk Footprint</text>
+    <rect x="310.8" y="189" width="95.2" height="18" rx="9" fill="#dafbe1" stroke="#82d896" stroke-width="1" />
+    <text x="358.4" y="201.5" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#116329">46× smaller</text>
+    <rect x="18" y="210" width="296" height="12" rx="4" fill="#9aa4b2" />
+    <text x="406" y="219.5" text-anchor="end" class="mono" font-size="11" fill="#59636e">698 MB</text>
+    <rect x="18" y="226" width="296" height="12" rx="4" fill="#eaeef2" />
+    <rect x="18" y="226" width="6.4" height="12" rx="4" fill="url(#rustGrad)" />
+    <text x="406" y="235.5" text-anchor="end" class="mono" font-size="11" font-weight="700" fill="#c2410c">15 MB</text>
+  </g>
+  <g transform="translate(472, 74)">
+    <rect x="0" y="0" width="424" height="266" rx="10" fill="#f6f8fa" stroke="#d8dee4" />
+    <text x="18" y="27" class="sans" font-size="14" font-weight="700" fill="#1f2328">Cold-Start Micro-Benchmark</text>
+    <text x="18" y="44" class="sans" font-size="11.5" fill="#59636e">2,000 v7 projcache files (~95 MiB)</text>
+    <line x1="18" y1="56" x2="406" y2="56" stroke="#d8dee4" stroke-width="1" />
+    <text x="18" y="76" class="sans" font-size="12.5" font-weight="600" fill="#1f2328">Startup Open Latency</text>
+    <rect x="318.0" y="63" width="88.0" height="18" rx="9" fill="#dafbe1" stroke="#82d896" stroke-width="1" />
+    <text x="362.0" y="75.5" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#116329">70× faster</text>
+    <rect x="18" y="84" width="296" height="12" rx="4" fill="#9aa4b2" />
+    <text x="406" y="93.5" text-anchor="end" class="mono" font-size="11" fill="#59636e">176.84 ms</text>
+    <rect x="18" y="100" width="296" height="12" rx="4" fill="#eaeef2" />
+    <rect x="18" y="100" width="4.2" height="12" rx="4" fill="url(#rustGrad)" />
+    <text x="406" y="109.5" text-anchor="end" class="mono" font-size="11" font-weight="700" fill="#c2410c">2.52 ms</text>
+    <text x="18" y="139" class="sans" font-size="12.5" font-weight="600" fill="#1f2328">Startup V8 Heap Delta</text>
+    <rect x="318.0" y="126" width="88.0" height="18" rx="9" fill="#dafbe1" stroke="#82d896" stroke-width="1" />
+    <text x="362.0" y="138.5" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#116329">Zero spike</text>
+    <rect x="18" y="147" width="296" height="12" rx="4" fill="#9aa4b2" />
+    <text x="406" y="156.5" text-anchor="end" class="mono" font-size="11" fill="#59636e">+98.9 MiB</text>
+    <rect x="18" y="163" width="296" height="12" rx="4" fill="#eaeef2" />
+    <rect x="18" y="163" width="4" height="12" rx="4" fill="url(#rustGrad)" />
+    <text x="406" y="172.5" text-anchor="end" class="mono" font-size="11" font-weight="700" fill="#c2410c">~0 MiB</text>
+    <text x="18" y="202" class="sans" font-size="12.5" font-weight="600" fill="#1f2328">50-Entry Cache RAM (Raw vs Zstd)</text>
+    <rect x="303.6" y="189" width="102.4" height="18" rx="9" fill="#dafbe1" stroke="#82d896" stroke-width="1" />
+    <text x="354.8" y="201.5" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#116329">150× smaller</text>
+    <rect x="18" y="210" width="296" height="12" rx="4" fill="#9aa4b2" />
+    <text x="406" y="219.5" text-anchor="end" class="mono" font-size="11" fill="#59636e">2,400 KB</text>
+    <rect x="18" y="226" width="296" height="12" rx="4" fill="#eaeef2" />
+    <rect x="18" y="226" width="4" height="12" rx="4" fill="url(#rustGrad)" />
+    <text x="406" y="235.5" text-anchor="end" class="mono" font-size="11" font-weight="700" fill="#c2410c">16 KB</text>
+  </g>
+  <text x="24" y="363" class="sans" font-size="11" fill="#59636e">Measured on Linux x64 · Node.js 24 LTS · Production DSH Web (full plugin stack) &amp; release-build micro-benchmark</text>
+</svg>

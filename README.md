@@ -1,6 +1,6 @@
 <div align="center">
   <h1>dsh-rust-optimize</h1>
-  <p><b>High-performance Rust N-API v3 acceleration engine &amp; drop-in session optimization suite (<code>projcache</code>, <code>persistence</code>, <code>query</code>, <code>history</code>) for DeepSeek Harness (DSH)</b></p>
+  <p><b>Cut DeepSeek Harness (DSH) memory by up to 68% and eliminate cold-session &amp; sidebar stalls with a drop-in Rust N-API v3 engine — prebuilt for 5 platforms, zero Rust toolchain required.</b></p>
 
   <p>
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml/badge.svg" /></a>
@@ -8,57 +8,71 @@
     <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" /></a>
     <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22-339933.svg" />
     <img alt="Rust N-API" src="https://img.shields.io/badge/Rust-N--API%20v3-dea584.svg" />
+    <img alt="Platforms" src="https://img.shields.io/badge/prebuilt-linux%20%7C%20macOS%20%7C%20win-blue.svg" />
   </p>
 
   <p>
-    English · <a href="./README_ZH.md">中文文档</a> · <a href="./CHANGELOG.md">Changelog</a> · <a href="./CONTRIBUTING.md">Contributing</a> · <a href="./SECURITY.md">Security</a>
+    English · <a href="./README_ZH.md">中文文档</a> · <a href="./docs/USAGE.md"><b>Usage Guide</b></a> · <a href="./CHANGELOG.md">Changelog</a> · <a href="./CONTRIBUTING.md">Contributing</a> · <a href="./SECURITY.md">Security</a>
   </p>
 </div>
 
-## Why `dsh-rust-optimize`?
+---
 
-On large DeepSeek Harness deployments (10,000+ persisted sessions and multi-megabyte compressed logs), stock JavaScript/V8 I/O paths can introduce high startup memory spikes and event-loop stalls:
+## Performance & Memory Benchmarks
 
-- **Eager `loadAll()` of `session_projcache`**: Reading every JSON checkpoint file into a V8 `Map` at startup scales linearly with corpus size (`O(N)` boot latency and V8 heap).
-- **Main-thread filesystem walks & Zstd decompression**: Scanning thousands of session directories and decoding multi-frame `.jsonl.zstd` logs on the Node.js event loop blocks live interactions.
-- **Unbounded V8 cold-session caching, listing maps & JS search indexing**: Keeping parsed session logs and 10k+ listing records in V8 heap increases RSS and GC pause time.
-- **Whole-log decodes on cold session open**: Opening a large cold session without windowed reverse frame reads or cold metadata RPC fast paths stalls the UI.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/benchmarks-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/benchmarks-light.svg" />
+    <img alt="dsh-rust-optimize performance and memory benchmarks" src="./docs/assets/benchmarks-light.svg" width="100%" />
+  </picture>
+</p>
 
-`dsh-rust-optimize` moves these heavy paths into a compiled Rust N-API v3 crate (`dsh-rust-optimize-native`) paired with four drop-in Cordis plugins, bounded Tokio/Rayon thread pools, off-heap Zstandard storage, bundled SQLite FTS5, and a contract-signature-verified loader that falls back cleanly to pure Node.js whenever the native binary is absent or disabled.
+### 1. Real-World Large-Corpus Deployment (11,600+ Persisted Sessions)
+
+Measured on a live DeepSeek Harness Web instance with **11,600+ persisted sessions** and a full plugin stack (Linux x64, Node.js 24 LTS):
+
+| Metric | Stock JS / `tsx` Baseline | With `dsh-rust-optimize` + Plain Node 24 | Impact |
+| --- | ---: | ---: | ---: |
+| **Steady-State Memory (`VmRSS`)** | 2,083 MB | **657–668 MB** | **-68.5% (~1.4 GB saved)** |
+| **Startup Peak Memory (`VmHWM`)** | 5,268 MB | **1,600 MB** | **-69.6% (-3.6 GB peak)** |
+| **Projection Cache Disk Footprint** | 698 MB (11.8k JSON files) | **15 MB** (Zstd SQLite) | **~46× smaller** |
+| **Session Index Handles & Heap** | 2 SQLite FDs + 11k-row V8 `Map`s | **1 shared Rust handle (0 V8 `Map`s)** | **Zero duplicate handles** |
+| **Background Native Threads** | Unbounded / high glibc arenas | **Adaptive 2–4 compute threads** | **Laptop-friendly** |
+
+### 2. Isolated Micro-Benchmark (`session_projcache`: 2,000 v7 Checkpoint Files, ~95 MiB)
+
+Linux x86_64, Node.js 24, release build (~48.5 KiB per JSON checkpoint):
+
+| Operation | Lazy `NativeProjCacheStore` | Eager `loadAll()` Baseline | Speedup / Savings |
+| --- | ---: | ---: | ---: |
+| **Startup / Open** | **2.52 ms** | 176.84 ms | **70× faster (`O(1)` vs `O(N)`)** |
+| **Startup V8 Heap Delta** | **~0 MiB** | +98.9 MiB (+189.4 MiB RSS) | **Eliminates boot heap spike** |
+| **Cold Point Read (disk → Zstd → SQLite)** | **0.179 ms / read** | — | Sub-0.2 ms on demand |
+| **Warm Off-Heap Rust LRU Hit** | **0.015 ms / read** | — | 15 µs, zero disk I/O |
+| **Warm SQLite Zstd Hit (after restart)** | **0.017 ms / read** | — | 17 µs, zero JSON reads |
+| **Off-Heap Footprint (50 × 48.5 KiB rows)** | **16 KB** (Zstd) | ~2.4 MB raw JSON | **~150× smaller** |
 
 ---
 
-## Cordis Plugin Exports & Native Capabilities
+## What It Accelerates
 
-### 4 Drop-In Cordis Plugins
+Four drop-in Cordis plugins target the exact bottlenecks that appear as your DSH session history grows:
 
-| Export | Service / Role | What it accelerates |
+| Bottleneck in Stock DSH | Plugin Export | How Rust Solves It |
 | --- | --- | --- |
-| `dsh-rust-optimize/projcache` | `sessionProjectionCache` | Lazy Zstd-compressed SQLite + bounded off-heap Rust LRU + tiny V8 hot LRU projection cache. 100% compatible with upstream `<storageRoot>/session_projcache/sessions/<id>.json` (`v3`..`v7`) per-record files. |
-| `dsh-rust-optimize/persistence` | `sessionPersistence` | Incremental SQLite-backed JSONL persistence wrapper (`session-index.next.sqlite`). Offloads corpus walks, diffing, and catalog filtering to Rust `NativeSessionIndexStore`, eliminating resident 10k-row V8 `Map` copies. |
-| `dsh-rust-optimize/query` | `sessionQuery` | Row-filtering session query engine with off-event-loop Rust SQLite FTS5 (`unicode61`) search, parallel JSONL/Zstd text extraction, and bounded off-heap Zstd `NativeColdCache`. |
-| `dsh-rust-optimize/history` | `sessionController` / cold RPCs | Windowed reverse history reads (`FrameIndex` + `nativeReadWindowFrames`), shared ref-counted `NativeSessionIndexStore` Zstd frame-span persistence, optional `session/list` projection pruning, and cold metadata RPC fast paths (`skills/list`, `commands/list`, `goals/get`, `mnemon/*`, `forgePanel/follow`). |
-
-### Low-Level Native Acceleration (`dsh-rust-optimize/native`)
-
-| Capability | Export | Description |
-| --- | --- | --- |
-| **SQLite Session Index & Frame Store** | `createNativeSessionIndexStore`<br>`NativeSessionIndexStore` | Off-event-loop SQLite store (`session-index.next.sqlite` compatible) hosting `rows`, `files`, `frames`, and `frame_meta` tables on a single ref-counted handle shared between `persistence` and `history` (`FrameIndex`). |
-| **Corpus Scanner** | `nativeScanCorpus` | Parallel directory walk across workspace/session trees on an adaptive Rayon pool (`(cpus / 2).clamp(1, 4)` by default; overridable via `DSH_RUST_OPTIMIZE_THREADS` in `1..=16`). |
-| **Zstd Frame Scanner & Decoder** | `nativeScanZstdFrameSpans`<br>`nativeDecodeZstdFrames`<br>`nativeReadZstdJsonlArray` | Parallel Zstandard multi-frame byte-range indexing, sequence-bound validation, and batch decompression off the event loop. |
-| **Reverse History Window Reader** | `nativeReadWindowFrames` | Streaming reverse Zstd frame decoder with exact `ReversePageTracker` stopping rules and single-string chronological JSON output. |
-| **Off-Heap Cold Cache** | `createNativeColdCache` | Byte-budgeted off-heap Zstandard-compressed LRU cache keyed by `(sessionId, revision)`, invisible to V8 GC. |
-| **SQLite FTS5 Search Engine** | `createNativeSessionSearchEngine` | Off-event-loop bundled `rusqlite` FTS5 (`unicode61`) search and parallel JSONL/Zstd document extraction matching upstream DSH schema v8. |
-| **Lazy Projection Cache Store** | `createNativeProjCacheStore` | Native Zstd-compressed SQLite + bounded off-heap LRU store with optional atomic JSON file mirroring. |
-| **Linux glibc Allocator Trim** | `nativeTrimAllocator` | Safe `malloc_trim(0)` wrapper on Linux glibc (`target_os = "linux"`, `target_env = "gnu"`) that releases unused top-of-heap memory back to the OS; returns `false` on all other platforms or when native is disabled. |
+| **Slow boot & 1+ GB startup heap** from eager `loadAll()` across thousands of checkpoint files | `dsh-rust-optimize/projcache` | Lazy `O(1)` reads over Zstd-compressed SQLite + 32 MiB off-heap Rust LRU + 64-entry V8 hot LRU |
+| **Sidebar stalls & 11k-row V8 `Map`s** during session listing refreshes | `dsh-rust-optimize/persistence` | Parallel Rayon corpus diffing + Rust `NativeSessionIndexStore` + periodic Linux `malloc_trim(0)` |
+| **UI freezes on global search** and repeated cold-log decompression | `dsh-rust-optimize/query` | Off-event-loop bundled `rusqlite` FTS5 (`unicode61`, schema v8) + bounded off-heap Zstd `NativeColdCache` |
+| **Hangs when opening 200-turn cold sessions** from whole-log decode | `dsh-rust-optimize/history` | Streaming reverse Zstd window paging + shared Rust `zstd_frames` store + cold metadata RPC fast paths |
 
 ---
 
 ## Architecture
 
-```
+```text
                          ┌──────────────────────────────────────────────┐
-                         │  DSH Host Process (Node.js / V8)             │
+                         │  DSH Host Process (Node.js 22/24 / V8)       │
                          │                                              │
   dsh-rust-optimize ────▶│  • /projcache    (lazy projection cache)     │
                          │  • /persistence  (incremental listing index) │
@@ -66,13 +80,13 @@ On large DeepSeek Harness deployments (10,000+ persisted sessions and multi-mega
                          │  • /history      (windowed reads + fast RPC) │
                          │  • /native       (contract-verified bridge)  │
                          └──────────────────────┬───────────────────────┘
-                                                │ N-API v3 (fallback → pure Node.js)
+                                                │ N-API v3 (contract-verified; fallback → pure Node.js)
                          ┌──────────────────────▼───────────────────────┐
                          │  dsh-rust-optimize-native (.node)            │
-                         │  • Tokio runtime (1..2w, 2..4 blk)           │
-                         │  • Rayon pool (1..4 default, env override)   │
-                         │  • Off-heap Zstd LRU caches                  │
+                         │  • Bounded Tokio (1..2w) + Rayon (1..4)      │
+                         │  • Off-heap Zstd LRU caches (invisible to GC)│
                          │  • Bundled SQLite (WAL + FTS5 + frame-store) │
+                         │  • Linux glibc malloc_trim(0)                │
                          └──────────────────────┬───────────────────────┘
                                                 │ 100% upstream-compatible storage
                          ┌──────────────────────▼───────────────────────┐
@@ -81,127 +95,39 @@ On large DeepSeek Harness deployments (10,000+ persisted sessions and multi-mega
                          └──────────────────────────────────────────────┘
 ```
 
-### Adaptive Thread Pool Sizing
+### Consumer-Friendly Adaptive Threading
 
-Thread pools scale conservatively so consumer laptops stay responsive while high-core servers avoid allocating excess thread arenas:
+Most native modules blindly spawn `num_cpus` threads—spinning up laptop fans on 4-core machines and bloating glibc arenas on 64–192 core servers. `dsh-rust-optimize` caps every pool conservatively:
 
-- **Tokio runtime**: `worker_threads = (cpus / 2).clamp(1, 2)` (1 worker on 2-core machines, 2 workers on 4–192 cores) and `max_blocking_threads = cpus.clamp(2, 4)`.
-- **Rayon compute pool**: defaults to `(cpus / 2).clamp(1, 4)` (1 thread on 2-core, 2 threads on 4-core laptops leaving half the CPU free for UI/OS, max 4 threads on 8–192 core machines).
-- **Override**: set `DSH_RUST_OPTIMIZE_THREADS=<n>` to explicitly tune Rayon compute threads (clamped to `1..=16`).
-
-### Contract-Signature Fallback Safety
-
-Before dispatching any native call, `src/native.ts` verifies that the loaded `.node` addon exposes every required symbol and returns the exact expected v3 contract signature:
-
-```text
-dsh-rust-optimize-native:v3:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim
-```
-
-If a `.node` binary is missing, stale, or mismatched—or if either `DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1` or `DSH_SESSION_OPTIMIZE_DISABLE_NATIVE=1` is set—the loader rejects it cleanly and every plugin falls back to pure Node.js (`node:sqlite` + lazy per-record reads, never calling `loadAll()`).
-
-Addon resolution order:
-1. `DSH_RUST_OPTIMIZE_NATIVE_PATH` (explicit file override, when set)
-2. `<packageRoot>/native/dsh_rust_optimize_native.node`
-3. `<packageRoot>/native/dsh_rust_optimize.<platform>-<arch>.node`
+| Pool | Default Formula | 4-Core Laptop | 64–192 Core Server | Override |
+| --- | --- | ---: | ---: | --- |
+| **Tokio async workers** | `(cpus / 2).clamp(1, 2)` | 2 | 2 | — |
+| **Tokio blocking I/O** | `cpus.clamp(2, 4)` | 4 | 4 | — |
+| **Rayon parallel compute** | `(cpus / 2).clamp(1, 4)` | 2 | 4 | `DSH_RUST_OPTIMIZE_THREADS` (`1..=16`) |
 
 ---
 
-## Installation & Build
+## Safety, Reliability & Zero-Risk Adoption
 
-### Prebuilt Binaries (Zero Rust Toolchain Required)
+- **ABI Contract-Signature Guard**: Before any native call is dispatched, `src/native.ts` checks `nativeContractSignature()` (`v3`) and every required export symbol. Stale or mismatched `.node` binaries are rejected before touching native memory.
+- **Supply-Chain Verified Prebuilt Binaries**: Every tagged GitHub Release compiles `.node` addons in GitHub Actions for **Linux x64/arm64 (glibc)**, **macOS arm64/x64**, and **Windows x64**. `postinstall` verifies SHA-256 against `SHA256SUMS.txt` and validates `dlopen()` on a temp file before atomic rename.
+- **100% Lossless Pure-Node Fallback**: Offline, on Linux musl, or with `DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1`? Every plugin falls back cleanly to pure Node.js (`node:sqlite` + lazy per-record reads, never calling `loadAll()`). Every PR is tested across all 3 runtime modes (native / disabled / missing `.node`) on Linux, macOS, and Windows.
+- **Zero Lock-In & Authoritative Data Integrity**: Authoritative JSONL/Zstd session logs are never modified. Projection caches mirror upstream v7 JSON by default (`mirrorJsonFiles: true`) and enforce strict `^[a-zA-Z0-9_-]+$` key validation plus private `0600`/`0700` file permissions on Unix.
+- **Strict Rust Static Discipline**: Zero `unwrap()`, `expect()`, undocumented `unsafe`, `todo!()`, or `dbg!()` allowed (`#![deny(...)]` enforced via `cargo clippy --all-targets -- -D warnings`).
 
-Each tagged GitHub Release (`v*`) publishes SHA-256-verified prebuilt `.node` binaries for 5 targets:
-- `linux-x64` (glibc), `linux-arm64` (glibc)
-- `darwin-arm64`, `darwin-x64`
-- `win32-x64`
+---
 
-On `postinstall` (or via `pnpm run fetch:native`), [`scripts/fetch-prebuilt.mjs`](./scripts/fetch-prebuilt.mjs) automatically downloads the matching `dsh_rust_optimize.<platform>-<arch>.node`, verifies its digest against `SHA256SUMS.txt`, and verifies the N-API contract signature. If offline, on Linux musl, or on an unsupported architecture, it exits 0 cleanly and falls back to pure Node.js. Set `DSH_RUST_OPTIMIZE_SKIP_DOWNLOAD=1` to skip prebuilt downloads (or `DSH_RUST_OPTIMIZE_RELEASE_BASE_URL` for a custom mirror).
-
-### Prerequisites (Source Build Only)
-
-- **Node.js** `>= 22` (Node 24 LTS recommended)
-- **pnpm** `>= 10`
-- **Rust toolchain** (`cargo` / `rustc` stable + `clippy`) only if compiling locally with `pnpm run build:native`
-
-### Build from Source
+## Get Started
 
 ```bash
-pnpm install
-pnpm run build:native   # builds native/dsh_rust_optimize_native.node (Linux/macOS/Windows)
-pnpm run build          # emits declarations (tsc) + bundles ESM entrypoints (tsdown) -> lib/
-pnpm test               # runs Vitest suite (native + fallback parity)
+pnpm add github:omdsh-dev/dsh-rust-optimize
 ```
 
-### Use as DSH Plugins
+Prebuilt binaries are downloaded and verified automatically—no Rust toolchain required.
 
-`dsh-rust-optimize` ships a default DSH bundle patch ([`cordis.patch.yml`](./cordis.patch.yml)) that swaps the stock `session-projection-cache` row to `dsh-rust-optimize/projcache`, and also exports `./persistence`, `./query`, and `./history` for full-stack Cordis profiles:
-
-```yaml
-- id: session-projection-cache
-  disabled: true
-- insert:
-    - id: session-projection-cache-rust
-      name: "dsh-rust-optimize/projcache"
-      config:
-        writeEveryEvents: 200
-        writeIntervalMs: 5000
-```
-
-Configuration options for `dsh-rust-optimize/projcache`:
-
-| Option | Default | Description |
-| --- | --- | --- |
-| `writeEveryEvents` | `200` | Dirty event count threshold for write-behind checkpoints |
-| `writeIntervalMs` | `5000` | Maximum dirty interval (ms) before write-behind flush |
-| `storageRoot` | `$DSH_HOME/storages` or `~/.dsh/storages` | Root directory containing `session_projcache/sessions/` |
-| `cacheDbPath` | `<storageRoot>/session_projcache.rust.sqlite` | SQLite cache database path (or `:memory:`) |
-| `hotCacheSize` | `64` | Maximum deserialized records retained in V8 heap |
-| `offHeapMaxBytes` | `33554432` (32 MiB) | Bounded off-heap Rust LRU budget for Zstd-compressed rows |
-| `mirrorJsonFiles` | `true` | Atomically mirror writes to `<id>.json` for full upstream compatibility |
-
-### Programmatic API
-
-```ts
-import {
-  isNativeLoaded,
-  getNativeContractSignature,
-  nativeScanCorpus,
-  nativeTrimAllocator,
-  createNativeColdCache,
-  createNativeProjCacheStore,
-  createNativeSessionIndexStore,
-  createNativeSessionSearchEngine,
-} from "dsh-rust-optimize/native";
-```
-
----
-
-## Benchmark (`session_projcache`: Lazy Rust vs Eager `loadAll()`)
-
-Measured on a synthetic 2,000-file `session_projcache` directory (~95 MiB total, ~48.5 KiB per v7 JSON checkpoint) on Linux x86_64 (Node.js v24, release build):
-
-| Operation | Lazy `NativeProjCacheStore` | Eager `loadAll()` Baseline | Improvement |
-| --- | --- | --- | --- |
-| **Startup / Open** | **2.52 ms** | 176.84 ms | **70× faster** (`O(1)` vs `O(N)`) |
-| **V8 Heap Delta at Startup** | **~0 MiB** | +98.9 MiB (+189.4 MiB RSS) | **Eliminates boot heap spike** |
-| **Cold Point Read (disk → Zstd → SQLite)** | **0.179 ms / read** | — | Sub-0.2 ms on demand |
-| **Warm Off-Heap Rust LRU Hit** | **0.015 ms / read** | — | 15 µs, zero disk I/O |
-| **Warm SQLite Zstd Hit (after restart)** | **0.017 ms / read** | — | 17 µs, zero JSON disk reads |
-| **Off-Heap Footprint (50 × 48.5 KiB records)** | **16 KB** (Zstd compressed) | ~2.4 MB raw JSON | **~150× smaller** |
-
----
-
-## Development & Quality Gates
-
-- **Rust lints**: `unsafe_op_in_unsafe_fn = "deny"`, `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"`, `clippy::undocumented_unsafe_blocks = "deny"`, `clippy::dbg_macro = "deny"`, `clippy::todo = "deny"`, `clippy::unimplemented = "deny"`.
-- **Dual-mode testing**: CI verifies Linux, macOS, and Windows across Rust `clippy`/`test`, native mode, `DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1` fallback mode, and missing `.node` graceful fallback.
-
-```bash
-cd native && cargo clippy --all-targets -- -D warnings && cargo test
-cd .. && pnpm run build && pnpm run typecheck
-pnpm test
-DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1 pnpm test
-```
+- 👉 **[Usage & Configuration Guide (`docs/USAGE.md`)](./docs/USAGE.md)** — Minimal & full-suite `cordis.patch.yml` templates, Linux memory flags, all options, environment variables, and programmatic API.
+- 👉 **[Contributing Guide (`CONTRIBUTING.md`)](./CONTRIBUTING.md)** — Local Rust/TS build, pre-PR verification gates, and release workflow.
+- 👉 **[Security Policy (`SECURITY.md`)](./SECURITY.md)** — Security boundaries and private vulnerability reporting.
 
 ## License
 

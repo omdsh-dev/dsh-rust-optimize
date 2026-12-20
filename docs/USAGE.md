@@ -1,0 +1,248 @@
+# Usage & Configuration Guide
+
+English | [中文使用指南](./USAGE_ZH.md) · [README](../README.md)
+
+This guide covers installing `dsh-rust-optimize`, enabling its four Cordis plugins in your DeepSeek Harness (DSH) profile, tuning runtime flags, and using the programmatic `dsh-rust-optimize/native` API.
+
+---
+
+## 1. Installation
+
+### Option A — Prebuilt Binaries (Zero Rust Toolchain Required)
+
+```bash
+pnpm add github:omdsh-dev/dsh-rust-optimize
+```
+
+During `postinstall`, [`scripts/fetch-prebuilt.mjs`](../scripts/fetch-prebuilt.mjs) automatically downloads the matching prebuilt `.node` addon from [GitHub Releases](https://github.com/omdsh-dev/dsh-rust-optimize/releases) for:
+- `linux-x64` (glibc), `linux-arm64` (glibc)
+- `darwin-arm64`, `darwin-x64`
+- `win32-x64`
+
+It verifies the SHA-256 checksum against `SHA256SUMS.txt` and validates `dlopen()` + the v3 contract signature before moving the binary into `native/`. If offline, on Linux musl, or on an unsupported target, `postinstall` exits 0 cleanly and falls back to pure Node.js.
+
+To manually trigger a prebuilt download later:
+
+```bash
+pnpm run fetch:native
+```
+
+### Verify Native Acceleration Is Active
+
+```bash
+node -e 'import("dsh-rust-optimize/native").then(m => console.log({ loaded: m.isNativeLoaded(), sig: m.getNativeContractSignature() }))'
+```
+
+Expected output when native acceleration is loaded:
+
+```js
+{
+  loaded: true,
+  sig: 'dsh-rust-optimize-native:v3:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim'
+}
+```
+
+### Option B — Build from Source
+
+Requires **Node.js `>= 22`**, **pnpm `>= 10`**, and **Rust stable** (`cargo`, `rustfmt`, `clippy`):
+
+```bash
+DSH_RUST_OPTIMIZE_SKIP_DOWNLOAD=1 pnpm install
+pnpm run build:native   # compiles native/dsh_rust_optimize_native.node
+pnpm run build          # emits .d.ts (tsc) + plain-Node ESM bundles (tsdown) -> lib/
+pnpm run typecheck
+pnpm test
+```
+
+---
+
+## 2. Configure in Your DSH Profile (`cordis.patch.yml`)
+
+> Replace `~/.dsh` in the snippets below with your actual `$DSH_HOME` absolute path.
+
+### Minimal Setup — Lazy Projection Cache Only (`projcache`)
+
+Swap the stock `session-projection-cache` to eliminate the `O(N)` startup `loadAll()` spike while staying 100% compatible with upstream per-session JSON files:
+
+```yaml
+- id: session-projection-cache
+  disabled: true
+- insert:
+    - id: session-projection-cache-rust
+      name: "dsh-rust-optimize/projcache"
+      config:
+        writeEveryEvents: 200
+        writeIntervalMs: 5000
+        # Keep true for upstream JSON mirror compatibility; set false for SQLite-only compact storage:
+        mirrorJsonFiles: true
+```
+
+### Full Suite — Recommended for 1,000+ Sessions
+
+Enable all four plugins (`projcache`, `persistence`, `query`, `history`). When `persistence` and `history` point to the same `indexPath`, they automatically share a single ref-counted Rust SQLite handle (`NativeSessionIndexStore`):
+
+```yaml
+# 1. Lazy Rust/SQLite+Zstd projection cache
+- id: session-projection-cache
+  disabled: true
+- insert:
+    - id: session-projection-cache-rust
+      name: "dsh-rust-optimize/projcache"
+      config:
+        writeEveryEvents: 200
+        writeIntervalMs: 5000
+        hotCacheSize: 64
+        offHeapMaxBytes: 33554432
+
+# 2. Incremental Rust-indexed JSONL session listing
+- id: session-persistence-jsonl
+  disabled: true
+- insert:
+    - id: session-persistence-index
+      name: "dsh-rust-optimize/persistence"
+      config:
+        root: ~/.dsh/sessions-jsonl
+        corpusRoot: ~/.dsh/sessions-jsonl
+        indexPath: ~/.dsh/session-index.next.sqlite
+
+# 3. Off-event-loop Rust FTS5 search + off-heap Zstd cold cache
+- insert:
+    - id: session-query-sqlite
+      name: "dsh-rust-optimize/query"
+
+# 4. Reverse windowed cold history + shared zstd_frames store + fast cold RPCs
+- insert:
+    - id: session-history-fast
+      name: "dsh-rust-optimize/history"
+      config:
+        cacheRoot: ~/.dsh/storages/session_projcache/sessions
+        indexPath: ~/.dsh/session-index.next.sqlite
+        openingMaxMessages: 200
+        maxOpeningBytes: 524288
+        activation: eager
+```
+
+---
+
+## 3. Recommended Runtime Flags (Linux & High-Core Hosts)
+
+To achieve the full **-68.5% steady-state RSS** measured on large Linux deployments, pair `dsh-rust-optimize` with plain Node 24 launch settings:
+
+```bash
+export MALLOC_ARENA_MAX=2                         # keeps glibc from retaining dozens of 64 MiB thread arenas
+export NODE_OPTIONS="--max-old-space-size=2048"   # replaces oversized container defaults so V8 GC stays proactive
+node apps/cli/lib/bin.js web                      # precompiled Node 24 ESM launch (zero tsx/esm overhead)
+```
+
+All 6 entrypoints of `dsh-rust-optimize` are pre-bundled for plain Node.js 22/24 ESM so no TypeScript loader (`tsx`) is required at runtime.
+
+---
+
+## 4. Configuration Reference
+
+### `dsh-rust-optimize/projcache`
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `writeEveryEvents` | `200` | Dirty event count threshold for write-behind checkpoints |
+| `writeIntervalMs` | `5000` | Maximum dirty interval (ms) before write-behind flush |
+| `storageRoot` | `$DSH_HOME/storages` or `~/.dsh/storages` | Root directory containing `session_projcache/sessions/` |
+| `cacheDbPath` | `<storageRoot>/session_projcache.rust.sqlite` | SQLite cache database path (or `:memory:`) |
+| `hotCacheSize` | `64` | Maximum deserialized records retained in V8 heap |
+| `offHeapMaxBytes` | `33554432` (32 MiB) | Bounded off-heap Rust LRU budget for Zstd-compressed rows |
+| `mirrorJsonFiles` | `true` | Atomically mirror writes to `<id>.json` for full upstream compatibility |
+
+### `dsh-rust-optimize/persistence`
+
+| Option | Required | Description |
+| --- | :---: | --- |
+| `root` | Yes | JSONL session root passed to the wrapped upstream backend |
+| `corpusRoot` | Yes | Session corpus directory walked by the incremental index (usually equals `root`) |
+| `indexPath` | Yes | SQLite path for `session-index.next.sqlite` (shared with `history`) |
+| `compression` | No | Optional upstream JSONL compression mode |
+| `listConcurrency` | No | Optional upstream concurrency override during full rebuilds |
+
+### `dsh-rust-optimize/query`
+
+Extends upstream `@deepseek-ai/dsh-session-query-sqlite` `Config` with:
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `includeSubagents` | `false` | Whether `listSessions()` includes subagent sessions |
+| `hideArchived` | `true` | Exclude archived session IDs reported by `workspaceRegistry` |
+| `coldCacheMaxBytes` | `67108864` (64 MiB) | Bounded off-heap Rust Zstd cold-session cache budget (`0` disables) |
+
+### `dsh-rust-optimize/history`
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `cacheRoot` | — | Path to `<storageRoot>/session_projcache/sessions` |
+| `indexPath` | — | Shared `session-index.next.sqlite` path for `zstd_frames` spans |
+| `openingMaxMessages` | `200` | Maximum messages loaded in the initial cold opening window |
+| `maxOpeningBytes` | `524288` (512 KiB) | Byte cap for the initial cold opening window |
+| `maxWindowEvents` | `40000` | Hard cap on events decoded per windowed read |
+| `maxWindowBytes` | `268435456` (256 MiB) | Hard cap on decompressed bytes per windowed read |
+| `buildFramesOnOpen` | `false` | Whether to eagerly build `zstd_frames` spans on first open |
+| `activation` | `"eager"` | Cold-history activation strategy |
+
+---
+
+## 5. Environment Variables & Addon Resolution Order
+
+| Variable | Effect |
+| --- | --- |
+| `DSH_RUST_OPTIMIZE_NATIVE_PATH` | Explicit path to a `.node` binary (checked first) |
+| `DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1` | Force pure Node.js fallback mode (also honors `DSH_SESSION_OPTIMIZE_DISABLE_NATIVE=1`) |
+| `DSH_RUST_OPTIMIZE_THREADS` | Override Rayon parallel compute threads (clamped to `1..=16`) |
+| `DSH_RUST_OPTIMIZE_SKIP_DOWNLOAD=1` | Skip prebuilt `.node` download during `postinstall` |
+| `DSH_RUST_OPTIMIZE_RELEASE_BASE_URL` | Custom mirror URL serving `dsh_rust_optimize.<platform>-<arch>.node` and `SHA256SUMS.txt` |
+| `DSH_RUST_OPTIMIZE_RELEASE_REPO` | Override GitHub `<owner>/<repo>` for prebuilt downloads (default: `omdsh-dev/dsh-rust-optimize`) |
+| `DSH_RUST_OPTIMIZE_RELEASE_TAG` | Override release tag (default: `v<package.json version>`) |
+| `DSH_RUST_OPTIMIZE_QUIET=1` | Suppress informational download logs during `postinstall` |
+
+**Addon resolution order:**
+1. `DSH_RUST_OPTIMIZE_NATIVE_PATH` (explicit override, when set)
+2. `<packageRoot>/native/dsh_rust_optimize_native.node` (local `cargo` build)
+3. `<packageRoot>/native/dsh_rust_optimize.<platform>-<arch>.node` (prebuilt release download)
+
+---
+
+## 6. Programmatic API (`dsh-rust-optimize/native`)
+
+| Export | Description |
+| --- | --- |
+| `isNativeLoaded()` / `getNativeContractSignature()` | Inspect native addon status and verified contract signature |
+| `createNativeProjCacheStore(sessionsDir, cacheDbPath, offHeapMaxBytes)` | Zstd-compressed SQLite + bounded off-heap LRU projection cache store |
+| `createNativeSessionIndexStore(indexPath)` | Shared SQLite store (`rows`, `files`, `frames`, `frame_meta`) with parallel corpus diffing |
+| `nativeScanCorpus(root)` | Parallel Rayon directory walker across workspace/session trees |
+| `nativeScanZstdFrameSpans` / `nativeDecodeZstdFrames` / `nativeReadZstdJsonlArray` | Parallel Zstd multi-frame span indexing and batch decompression |
+| `nativeReadWindowFrames(bytes, ranges, options)` | Streaming reverse Zstd frame decoder with exact `ReversePageTracker` stopping rules |
+| `createNativeColdCache(maxBytes)` | Byte-budgeted off-heap Zstd LRU cache keyed by `(sessionId, revision)` |
+| `createNativeSessionSearchEngine()` | Off-event-loop bundled `rusqlite` FTS5 (`unicode61`) search engine (DSH schema v8) |
+| `nativeTrimAllocator()` | Linux glibc `malloc_trim(0)` wrapper (`false` on non-glibc or disabled native) |
+
+```ts
+import {
+  isNativeLoaded,
+  nativeScanCorpus,
+  nativeTrimAllocator,
+  createNativeProjCacheStore,
+  createNativeSessionIndexStore,
+  createNativeSessionSearchEngine,
+} from "dsh-rust-optimize/native";
+```
+
+---
+
+## 7. Troubleshooting
+
+- **`isNativeLoaded()` returns `false`**:
+  - Check if `DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1` is set.
+  - Check if your host uses Linux musl (e.g. Alpine): prebuilt binaries target glibc; compile locally with `pnpm run build:native` or keep the pure-Node fallback.
+  - Re-run `pnpm run fetch:native` without `DSH_RUST_OPTIMIZE_QUIET=1` to inspect HTTP/checksum messages.
+- **Switching from `mirrorJsonFiles: true` to `false` on an existing deployment**:
+  - Existing warmed rows in `session_projcache.rust.sqlite` store their JSON file stamp. To keep those rows valid before removing old `session_projcache/sessions/*.json` files, run:
+    ```sql
+    UPDATE projcache SET file_size = -1, file_mtime_ms = -1.0;
+    ```
+  - Any uncached session will still fold seamlessly from its authoritative JSONL log on first open.
