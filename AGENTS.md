@@ -70,7 +70,7 @@ Releases are fully automated via [`.github/workflows/release-native.yml`](./.git
    ```
 4. **What CI does automatically on `v*` tag push** (`.github/workflows/release-native.yml`):
    1. `validate`: Verifies the tag is valid SemVer and matches `v${package.json.version}` (fails fast on mismatch). Routes prerelease versions (`*-*`) to npm dist-tag `next`, stable versions to `latest`.
-   2. `build`: Compiles & tests prebuilt `.node` addons for all 5 platforms (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `win32-x64`).
+   2. `build`: Compiles & tests prebuilt `.node` addons for all 5 platforms (`linux-x64` & `linux-arm64` inside `quay.io/pypa/manylinux_2_28_*` with an enforced `GLIBC <= 2.28` `readelf -V` check matching Node 22/24's glibc floor; `darwin-arm64` & `darwin-x64` with `MACOSX_DEPLOYMENT_TARGET=11.0`; `win32-x64` MSVC).
    3. `release`: Generates `SHA256SUMS.txt` and creates/updates the GitHub Release `vX.Y.Z` **before** npm publication so `postinstall` (`scripts/fetch-prebuilt.mjs`) immediately finds matching binaries.
    4. `publish-npm`: Builds & verifies all 10 `lib/*.js` entrypoints, checks if `dsh-rust-optimize@X.Y.Z` is already on npm (idempotent skip if present), and publishes with `npm publish --provenance --access public --tag <latest|next>`.
 

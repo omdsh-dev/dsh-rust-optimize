@@ -24,7 +24,7 @@ This single command:
 > For standalone Node / monorepo consumption, install with `pnpm add dsh-rust-optimize` (or `github:omdsh-dev/dsh-rust-optimize`).
 
 During `postinstall`, [`scripts/fetch-prebuilt.mjs`](../scripts/fetch-prebuilt.mjs) automatically downloads the matching prebuilt `.node` addon from [GitHub Releases](https://github.com/omdsh-dev/dsh-rust-optimize/releases) for:
-- `linux-x64` (glibc), `linux-arm64` (glibc)
+- `linux-x64` (glibc >= 2.28, `manylinux_2_28`), `linux-arm64` (glibc >= 2.28, `manylinux_2_28`)
 - `darwin-arm64`, `darwin-x64`
 - `win32-x64`
 

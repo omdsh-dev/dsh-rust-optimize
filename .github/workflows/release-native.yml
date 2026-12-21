@@ -69,26 +69,31 @@ jobs:
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset: dsh_rust_optimize.linux-x64.node
+            manylinux_image: quay.io/pypa/manylinux_2_28_x86_64:latest
             run_tests: true
           - name: linux-arm64
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             asset: dsh_rust_optimize.linux-arm64.node
+            manylinux_image: quay.io/pypa/manylinux_2_28_aarch64:latest
             run_tests: true
           - name: darwin-arm64
             os: macos-latest
             target: aarch64-apple-darwin
             asset: dsh_rust_optimize.darwin-arm64.node
+            manylinux_image: ""
             run_tests: true
           - name: darwin-x64
             os: macos-latest
             target: x86_64-apple-darwin
             asset: dsh_rust_optimize.darwin-x64.node
+            manylinux_image: ""
             run_tests: false
           - name: win32-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
             asset: dsh_rust_optimize.win32-x64.node
+            manylinux_image: ""
             run_tests: true
     runs-on: ${{ matrix.os }}
     steps:
@@ -112,14 +117,77 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native -> target
-          key: release-${{ matrix.name }}
+          key: release-glibc228-${{ matrix.name }}
 
       - name: Install dependencies (skip prebuilt download)
         env:
           DSH_RUST_OPTIMIZE_SKIP_DOWNLOAD: "1"
         run: pnpm install --frozen-lockfile
 
+      - name: Build native N-API addon inside manylinux_2_28 (${{ matrix.asset }})
+        if: ${{ matrix.manylinux_image != '' }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+          MANYLINUX_IMAGE: ${{ matrix.manylinux_image }}
+        run: |
+          set -euo pipefail
+          RUSTUP_DIR="$(rustup show home)"
+          CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          CARGO_BIN_DIR="$(dirname "$(command -v cargo)")"
+          mkdir -p "$CARGO_DIR"
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace" \
+            -v "$RUSTUP_DIR:/rustup:ro" \
+            -v "$CARGO_DIR:/cargo" \
+            -v "$CARGO_BIN_DIR:/cargo-bin:ro" \
+            -e RUSTUP_HOME=/rustup \
+            -e CARGO_HOME=/cargo \
+            -e HOME=/tmp \
+            -e TARGET="$TARGET" \
+            -w /workspace/native \
+            "$MANYLINUX_IMAGE" \
+            bash -euo pipefail -c '
+              export PATH="/cargo-bin:/cargo/bin:$PATH"
+              rustc --version
+              cargo --version
+              gcc --version | head -n 1
+              ldd --version | head -n 1
+              cargo build --release --target "$TARGET"
+            '
+          cp "native/target/${TARGET}/release/libdsh_rust_optimize_native.so" "native/${ASSET}.tmp"
+          mv "native/${ASSET}.tmp" "native/${ASSET}"
+
+      - name: Verify Linux binary requires GLIBC <= 2.28
+        if: ${{ matrix.manylinux_image != '' }}
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const out = execFileSync("readelf", ["-V", process.argv[1]], { encoding: "utf8" });
+            const seen = new Map();
+            for (const m of out.matchAll(/GLIBC_(\d+)\.(\d+)(?:\.(\d+))?/g)) {
+              const maj = Number(m[1]), min = Number(m[2]), pat = Number(m[3] || 0);
+              const label = pat ? `${maj}.${min}.${pat}` : `${maj}.${min}`;
+              seen.set(label, [maj, min, pat]);
+            }
+            const sorted = [...seen.entries()].sort((a, b) =>
+              a[1][0] - b[1][0] || a[1][1] - b[1][1] || a[1][2] - b[1][2]
+            );
+            console.log("Required GLIBC symbols:", sorted.map(([k]) => k).join(", "));
+            const tooNew = sorted.filter(([, [maj, min]]) => maj > 2 || (maj === 2 && min > 28));
+            if (tooNew.length > 0) {
+              console.error("ERROR: binary requires GLIBC > 2.28:", tooNew.map(([k]) => k));
+              process.exit(1);
+            }
+          ' "native/${ASSET}"
+
       - name: Build native N-API addon (${{ matrix.asset }})
+        if: ${{ matrix.manylinux_image == '' }}
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: node scripts/build-native.mjs --target ${{ matrix.target }} --out native/${{ matrix.asset }}

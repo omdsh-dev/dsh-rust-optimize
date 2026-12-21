@@ -24,7 +24,7 @@ dsh plugin --profile web add dsh-rust-optimize
 > 若作为独立 Node 库或 Monorepo 依赖使用，运行 `pnpm add dsh-rust-optimize`（也支持 `github:omdsh-dev/dsh-rust-optimize`）。
 
 执行 `postinstall` 时，[`scripts/fetch-prebuilt.mjs`](../scripts/fetch-prebuilt.mjs) 会自动从 [GitHub Releases](https://github.com/omdsh-dev/dsh-rust-optimize/releases) 下载对应平台的预编译 `.node`：
-- `linux-x64`（glibc）、`linux-arm64`（glibc）
+- `linux-x64`（glibc >= 2.28，`manylinux_2_28`）、`linux-arm64`（glibc >= 2.28，`manylinux_2_28`）
 - `darwin-arm64`、`darwin-x64`
 - `win32-x64`
 

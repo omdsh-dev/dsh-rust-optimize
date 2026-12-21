@@ -137,7 +137,7 @@ Linux x86_64，Node.js 24，release 构建（单文件 ~48.5 KiB）：
 ## 安全性、可靠性与零风险接入
 
 - **ABI 契约签名防错位**：任何原生调用前都会校验 `nativeContractSignature()`（`v5`）与全部必需符号，彻底杜绝旧版本/错位 `.node` 引发段错误或未定义行为。
-- **预编译供应链完整性校验**：每个正式 Release 在 GitHub Actions 自动构建 **Linux x64/arm64 (glibc)**、**macOS arm64/x64**、**Windows x64** 预编译 `.node` 与 `SHA256SUMS.txt`；`postinstall` 下载后必须同时通过 SHA-256 校验与临时文件 `dlopen()` 验签，才原子替换生效。
+- **预编译供应链完整性校验**：每个正式 Release 在 GitHub Actions 自动构建 **Linux x64/arm64（基于 `manylinux_2_28`，兼容 glibc >= 2.28）**、**macOS arm64/x64（>= 11.0）**、**Windows x64** 预编译 `.node` 与 `SHA256SUMS.txt`；`postinstall` 下载后必须同时通过 SHA-256 校验与临时文件 `dlopen()` 验签，才原子替换生效。
 - **100% 无损纯 Node.js 回退**：离线、Linux musl 或设置 `DSH_RUST_OPTIMIZE_DISABLE_NATIVE=1` 时，全部 8 个插件无缝降级为纯 Node.js / 上游原实现（绝不触发 `loadAll()`，绝不阻塞启动）。三平台 CI 每次均完整验证「原生 / 禁用 / 缺失 `.node`」三种运行模式。
 - **零数据锁定与 1:1 行为一致**：绝不改动权威 JSONL/Zstd 会话日志，工具输入输出、错误码、排序与 spill 恢复文件均与上游 1:1 对齐；投影缓存默认同步写入上游兼容 v7 JSON，并强制执行 `^[a-zA-Z0-9_-]+$` 路径安全校验与 Unix `0600`/`0700` 私有权限。
 - **严格 Rust 内存安全门禁**：全 crate 禁用 `unwrap()`、`expect()`、未注释 `unsafe`、`todo!()`、`dbg!()`，CI 强制 `cargo clippy --all-targets -- -D warnings` 零警告通过。
