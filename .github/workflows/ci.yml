@@ -37,9 +37,10 @@ jobs:
           DSH_RUST_OPTIMIZE_SKIP_DOWNLOAD: "1"
         run: pnpm install --frozen-lockfile
 
-      - name: Rust clippy & unit tests
+      - name: Rust fmt, clippy & unit tests
         working-directory: native
         run: |
+          cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo test
 

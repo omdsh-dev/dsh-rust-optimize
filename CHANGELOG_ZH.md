@@ -4,7 +4,7 @@
 
 本文件记录 `dsh-rust-optimize` 的所有重要版本变更。
 
-## [Unreleased]
+## [0.4.0] - 2026-12-21
 
 ### 新增
 - **进程内 ripgrep `glob` / `grep` 加速（`dsh-rust-optimize/search-tools`，契约 `v5`）**：内嵌 ripgrep 官方 `ignore` + `grep-regex` + `grep-searcher` crate，通过全局 `tools/execute` 拦截无缝覆盖 Host Plane（`sdk` / `headless`）、Preset Plane（`sdk-preset` / `web` / `desktop`，含 `standard` 与 `ptc`）、Direct 与 PTC 调用，远程 `execHost` 透传上游。在严格保持 1:1 行为一致的前提下，8 并发 Rollout 峰值总 RSS 直降 37.0%、单 Worker 峰值 V8 堆直降 63.9%。
@@ -12,8 +12,10 @@
 - **堆外并行 BFS `@file` 自动补全（`dsh-rust-optimize/file-reference`）**：无侵入包装 `ctx.fileReferences.list`，按层并行 Rayon BFS + 堆外预小写索引，1:1 复现上游精确打分与 UTF-16 tie-break，2 万文件仓库 V8 常驻直降 97.5%、单次敲键排序提速 6.94×。
 - **进程内工作区文件搜索（`dsh-rust-optimize/workspace-files`）**：无侵入包装 `ctx.workspaceFiles.search`，消除 `rg` 子进程起停（含超 `maxEntries` 时的二次单线程 `--sort=path` 重启）与 JS 祖先目录重复扫描，实测提速 1.56×–2.18×。
 - **Linux cgroup v1/v2 配额感知与 Rollout 低占用预设**：自动读取 `/sys/fs/cgroup/cpu.max` 与 `cpu.cfs_quota_us`，新增 `DSH_RUST_OPTIMIZE_PROFILE=rollout`（`1` Tokio worker / `2` blocking / `1..2` 计算线程）、`nativeRuntimeProfile()` 诊断接口、单线程零创建快速路径及大操作（`>= 4 MiB`）后自动节流 `malloc_trim(0)`。
+- **打 Tag 全自动发布 npm 与 Provenance 溯源**：升级 `.github/workflows/release-native.yml`，增加 Tag/版本号一致性校验以及 `release` 完成后的自动 `publish-npm` 任务（优先支持 npm OIDC Trusted Publishing，兼容可选 `NPM_TOKEN`），确保 5 平台预编译二进制与 `SHA256SUMS.txt` 上线 GitHub Releases 后自动发布 npm；新增仓库级 `AGENTS.md` 记录工程不变量与打 Tag 发版规范。
 
 ### 修复
+- 修复 `dsh-rust-optimize/history` 中卸载执行 `forgePanel/revisit` RPC 时返回 `ConnectionRpcResult` 信封格式的问题。
 - 修复 `scripts/build-native.mjs` 本地重编译 `.node` 时原地 `copyFileSync` 覆盖旧 inode 的问题，改为临时文件原子 `renameSync`，避免 macOS arm64 触发 XNU vnode 签名失效（`SIGKILL`）。
 
 ## [0.3.1] - 2026-12-20

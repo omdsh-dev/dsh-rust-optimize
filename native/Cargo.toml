@@ -1,8 +1,8 @@
 [package]
 name = "dsh-rust-optimize-native"
-version = "0.1.0"
+version = "0.4.0"
 edition = "2021"
-description = "Rust N-API v4 acceleration engine for DeepSeek Harness (parallel corpus scan, Zstd frames/windows, off-heap cold cache, FTS5 search, lazy Zstd SQLite projection cache, SQLite session index, in-process ripgrep glob/grep, off-heap subprocess output collector, cgroup-aware runtime, glibc allocator trim)"
+description = "Rust N-API v5 acceleration engine for DeepSeek Harness (parallel corpus scan, Zstd frames/windows, off-heap cold cache, FTS5 search, lazy Zstd SQLite projection cache, SQLite session index, in-process ripgrep glob/grep, off-heap subprocess output collector, parallel @file BFS/ranking, workspace file search, cgroup-aware runtime, glibc allocator trim)"
 license = "Apache-2.0"
 
 [lib]

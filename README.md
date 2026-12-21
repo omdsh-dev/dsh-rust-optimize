@@ -4,6 +4,7 @@
 
   <p>
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml/badge.svg" /></a>
+    <a href="https://www.npmjs.com/package/dsh-rust-optimize"><img alt="npm" src="https://img.shields.io/npm/v/dsh-rust-optimize" /></a>
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/releases"><img alt="Release" src="https://img.shields.io/github/v/release/omdsh-dev/dsh-rust-optimize" /></a>
     <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" /></a>
     <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22-339933.svg" />
@@ -148,10 +149,10 @@ Most native modules blindly spawn `num_cpus` threads—spinning up laptop fans o
 Install into your DSH profile in one command — `cordis.patch.yml` **automatically enables all 8 Rust acceleration plugins** (`projcache`, `persistence`, `query`, `history`, `search-tools`, `subprocess`, `file-reference`, `workspace-files`) out of the box with zero manual path editing (optional UI/workspace hooks stay silently idle on headless profiles), and `postinstall` automatically fetches & verifies the prebuilt native binary:
 
 ```bash
-dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize
+dsh plugin --profile web add dsh-rust-optimize
 ```
 
-> Using `--profile desktop` or another profile? Replace `web` with your profile name (for Desktop, quit the app first). For monorepo/programmatic usage, run `pnpm add github:omdsh-dev/dsh-rust-optimize`.
+> Using `--profile desktop` or another profile? Replace `web` with your profile name (for Desktop, quit the app first). For monorepo/programmatic usage, run `pnpm add dsh-rust-optimize` (or install directly from GitHub via `github:omdsh-dev/dsh-rust-optimize`).
 
 - 👉 **[Usage & Configuration Guide (`docs/USAGE.md`)](./docs/USAGE.md)** — Auto-activated bundle details, per-plugin overrides, Linux memory flags, all config options, environment variables, and programmatic API.
 - 👉 **[Contributing Guide (`CONTRIBUTING.md`)](./CONTRIBUTING.md)** — Local Rust/TS build, pre-PR verification gates, and release workflow.

@@ -1,4 +1,4 @@
-name: Release Prebuilt Native Addons
+name: Release Prebuilt Native Addons & Publish npm
 
 on:
   push:
@@ -7,15 +7,60 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (e.g. v0.2.0)"
+        description: "Release tag to publish (e.g. v0.4.0)"
         required: true
         type: string
+      skip_npm:
+        description: "Skip npm publish (only build & update GitHub Release assets)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      pkg_name: ${{ steps.meta.outputs.pkg_name }}
+      npm_tag: ${{ steps.meta.outputs.npm_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Validate release tag matches package.json version
+        id: meta
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SemVer release tag '$RELEASE_TAG' (expected vX.Y.Z or vX.Y.Z-prerelease)"
+            exit 1
+          fi
+          PKG_NAME="$(node -p 'require("./package.json").name')"
+          PKG_VERSION="$(node -p 'require("./package.json").version')"
+          EXPECTED_TAG="v${PKG_VERSION}"
+          if [[ "$RELEASE_TAG" != "$EXPECTED_TAG" ]]; then
+            echo "::error::Tag '$RELEASE_TAG' does not match package.json version '$PKG_VERSION' (expected '$EXPECTED_TAG')"
+            exit 1
+          fi
+          if [[ "$PKG_VERSION" == *-* ]]; then
+            NPM_TAG="next"
+          else
+            NPM_TAG="latest"
+          fi
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "pkg_name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "npm_tag=${NPM_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Validated ${PKG_NAME}@${PKG_VERSION} (tag=${RELEASE_TAG}, dist-tag=${NPM_TAG})"
+
   build:
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
@@ -48,6 +93,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
 
       - uses: pnpm/action-setup@v4
         with:
@@ -81,6 +128,7 @@ jobs:
         if: ${{ matrix.run_tests }}
         run: |
           pnpm run build
+          pnpm run typecheck
           pnpm test
 
       - name: Upload prebuilt binary artifact
@@ -91,10 +139,14 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [validate, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
 
       - name: Download all prebuilt binaries
         uses: actions/download-artifact@v4
@@ -112,7 +164,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release-assets/* --clobber
@@ -121,3 +173,73 @@ jobs:
               --title "dsh-rust-optimize $RELEASE_TAG" \
               --generate-notes
           fi
+
+  publish-npm:
+    needs: [validate, release]
+    if: ${{ inputs.skip_npm != true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Ensure npm supports OIDC Trusted Publishing (>= 11.5.1)
+        run: |
+          node -e '
+            const { execSync } = require("node:child_process");
+            const [maj, min, pat] = execSync("npm -v", { encoding: "utf8" }).trim().split(".").map(Number);
+            if (maj < 11 || (maj === 11 && (min < 5 || (min === 5 && pat < 1)))) process.exit(1);
+          ' || npm install -g npm@latest
+          npm --version
+
+      - name: Check whether version is already published on npm
+        id: check-npm
+        env:
+          PKG_NAME: ${{ needs.validate.outputs.pkg_name }}
+          PKG_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          if npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null 2>&1; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "${PKG_NAME}@${PKG_VERSION} is already published on npm; skipping publish."
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies, build & verify package
+        if: ${{ steps.check-npm.outputs.already_published != 'true' }}
+        env:
+          DSH_RUST_OPTIMIZE_SKIP_DOWNLOAD: "1"
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+          pnpm run typecheck
+          node -e 'for (const e of ["index","native","projcache","persistence","query","history","search-tools","subprocess","file-reference","workspace-files"]) { await import(`./lib/${e}.js`); console.log("ESM OK:", e); }'
+          npm pack --dry-run
+
+      - name: Publish package to npm (OIDC Trusted Publishing or NPM_TOKEN)
+        if: ${{ steps.check-npm.outputs.already_published != 'true' }}
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TAG: ${{ needs.validate.outputs.npm_tag }}
+        run: |
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            echo "Authenticating with NPM_TOKEN secret"
+            umask 077
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$HOME/.npmrc"
+            trap 'rm -f "$HOME/.npmrc"' EXIT
+          else
+            echo "Authenticating with npm OIDC Trusted Publishing"
+          fi
+          npm publish --provenance --access public --tag "$NPM_TAG"

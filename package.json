@@ -1,8 +1,11 @@
 {
   "name": "dsh-rust-optimize",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "High-performance Rust N-API acceleration engine and drop-in DSH optimization plugins (projcache, persistence, query, history, search-tools, subprocess, file-reference, workspace-files) for DeepSeek Harness (DSH)",
   "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
@@ -132,6 +135,10 @@
     "fts5",
     "performance"
   ],
+  "homepage": "https://github.com/omdsh-dev/dsh-rust-optimize#readme",
+  "bugs": {
+    "url": "https://github.com/omdsh-dev/dsh-rust-optimize/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/omdsh-dev/dsh-rust-optimize.git"

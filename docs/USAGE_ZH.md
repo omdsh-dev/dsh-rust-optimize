@@ -13,7 +13,7 @@
 直接安装到目标 DSH Profile（如 `web`、`desktop`、`tui`）：
 
 ```bash
-dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize
+dsh plugin --profile web add dsh-rust-optimize
 ```
 
 这一条命令会自动完成三件事：
@@ -21,7 +21,7 @@ dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize
 2. 在 `postinstall` 阶段自动下载并校验对应平台的预编译 `.node` 原生二进制（无需安装 Rust 工具链）。
 3. 自动加载随包附带的 [`cordis.patch.yml`](../cordis.patch.yml)，通过 DSH 内置跨平台 `dshHomePath(...)` **开箱自动启用全部 8 个 Rust 加速插件（`projcache`、`persistence`、`query`、`history`、`search-tools`、`subprocess`、`file-reference`、`workspace-files`）**，无需手动填写任何路径。
 
-> 若作为独立 Node 库或 Monorepo 依赖使用，运行 `pnpm add github:omdsh-dev/dsh-rust-optimize`。
+> 若作为独立 Node 库或 Monorepo 依赖使用，运行 `pnpm add dsh-rust-optimize`（也支持 `github:omdsh-dev/dsh-rust-optimize`）。
 
 执行 `postinstall` 时，[`scripts/fetch-prebuilt.mjs`](../scripts/fetch-prebuilt.mjs) 会自动从 [GitHub Releases](https://github.com/omdsh-dev/dsh-rust-optimize/releases) 下载对应平台的预编译 `.node`：
 - `linux-x64`（glibc）、`linux-arm64`（glibc）
@@ -69,7 +69,7 @@ pnpm test
 
 ### 默认行为：8 件套全自动激活（无需手动配置）
 
-通过 `dsh plugin --profile <name> add github:omdsh-dev/dsh-rust-optimize` 安装后，随包自带的 [`cordis.patch.yml`](../cordis.patch.yml) **已经自动挂载全部 8 个插件**，开箱即可获得完整的内存与速度收益，**不需要**手动去改 Profile 里的 `cordis.patch.yml`：
+通过 `dsh plugin --profile <name> add dsh-rust-optimize` 安装后，随包自带的 [`cordis.patch.yml`](../cordis.patch.yml) **已经自动挂载全部 8 个插件**，开箱即可获得完整的内存与速度收益，**不需要**手动去改 Profile 里的 `cordis.patch.yml`：
 
 | 组合包行 ID | 挂载插件 | 作用与替换关系 |
 | --- | --- | --- |

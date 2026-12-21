@@ -13,7 +13,7 @@ This guide covers installing `dsh-rust-optimize`, enabling its eight Cordis plug
 Install directly into your DSH profile (e.g. `web`, `desktop`, `tui`):
 
 ```bash
-dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize
+dsh plugin --profile web add dsh-rust-optimize
 ```
 
 This single command:
@@ -21,14 +21,14 @@ This single command:
 2. Downloads and verifies the prebuilt native `.node` binary during `postinstall` (no Rust toolchain needed).
 3. Automatically registers the package's built-in [`cordis.patch.yml`](../cordis.patch.yml), **activating all 8 Rust acceleration plugins (`projcache`, `persistence`, `query`, `history`, `search-tools`, `subprocess`, `file-reference`, `workspace-files`) out of the box** using DSH's cross-platform `dshHomePath(...)` helper — no manual path configuration required.
 
-> For standalone Node / monorepo consumption, install with `pnpm add github:omdsh-dev/dsh-rust-optimize`.
+> For standalone Node / monorepo consumption, install with `pnpm add dsh-rust-optimize` (or `github:omdsh-dev/dsh-rust-optimize`).
 
 During `postinstall`, [`scripts/fetch-prebuilt.mjs`](../scripts/fetch-prebuilt.mjs) automatically downloads the matching prebuilt `.node` addon from [GitHub Releases](https://github.com/omdsh-dev/dsh-rust-optimize/releases) for:
 - `linux-x64` (glibc), `linux-arm64` (glibc)
 - `darwin-arm64`, `darwin-x64`
 - `win32-x64`
 
-It verifies the SHA-256 checksum against `SHA256SUMS.txt` and validates `dlopen()` + the v3 contract signature before moving the binary into `native/`. If offline, on Linux musl, or on an unsupported target, `postinstall` exits 0 cleanly and falls back to pure Node.js.
+It verifies the SHA-256 checksum against `SHA256SUMS.txt` and validates `dlopen()` + the v5 contract signature before moving the binary into `native/`. If offline, on Linux musl, or on an unsupported target, `postinstall` exits 0 cleanly and falls back to pure Node.js.
 
 To manually trigger a prebuilt download later:
 
@@ -69,7 +69,7 @@ pnpm test
 
 ### Default Behavior: Full 8-Plugin Suite Auto-Activated
 
-When installed via `dsh plugin --profile <name> add github:omdsh-dev/dsh-rust-optimize`, the bundled [`cordis.patch.yml`](../cordis.patch.yml) **already mounts all 8 plugins automatically** — you do **not** need to edit your profile's `cordis.patch.yml` to get the full memory & speed improvements:
+When installed via `dsh plugin --profile <name> add dsh-rust-optimize`, the bundled [`cordis.patch.yml`](../cordis.patch.yml) **already mounts all 8 plugins automatically** — you do **not** need to edit your profile's `cordis.patch.yml` to get the full memory & speed improvements:
 
 | Bundle Row ID | Plugin | What It Replaces / Adds |
 | --- | --- | --- |

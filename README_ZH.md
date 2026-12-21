@@ -4,6 +4,7 @@
 
   <p>
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml/badge.svg" /></a>
+    <a href="https://www.npmjs.com/package/dsh-rust-optimize"><img alt="npm" src="https://img.shields.io/npm/v/dsh-rust-optimize" /></a>
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/releases"><img alt="Release" src="https://img.shields.io/github/v/release/omdsh-dev/dsh-rust-optimize" /></a>
     <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" /></a>
     <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22-339933.svg" />
@@ -148,12 +149,12 @@ Linux x86_64，Node.js 24，release 构建（单文件 ~48.5 KiB）：
 一条命令安装到 DSH Profile —— 随包附带的 `cordis.patch.yml` **开箱自动启用全部 8 个 Rust 加速插件**（`projcache`、`persistence`、`query`、`history`、`search-tools`、`subprocess`、`file-reference`、`workspace-files`），无需手动填写路径（缺失可选宿主服务时自动静默跳过）；安装时自动拉取并校验对应平台预编译二进制，无需 Rust 工具链：
 
 ```bash
-dsh plugin --profile web add github:omdsh-dev/dsh-rust-optimize
+dsh plugin --profile web add dsh-rust-optimize
 ```
 
-> 如果是 Desktop 或其他 Profile，将 `web` 替换为对应名称（Desktop 需先完全退出再执行）。若作为独立库或 Monorepo 依赖安装，可直接运行 `pnpm add github:omdsh-dev/dsh-rust-optimize`。
+> 如果是 Desktop 或其他 Profile，将 `web` 替换为对应名称（Desktop 需先完全退出再执行）。若作为独立库或 Monorepo 依赖安装，可直接运行 `pnpm add dsh-rust-optimize`（也支持从 GitHub 直接安装 `github:omdsh-dev/dsh-rust-optimize`）。
 
-- 👉 **[完整使用与配置指南（`docs/USAGE_ZH.md`）](./docs/USAGE_ZH.md)** — 4 件套自动激活说明、按需覆盖/禁用单项插件、Linux 黄金启动参数、全量配置项、环境变量、编程 API 与排查指南。
+- 👉 **[完整使用与配置指南（`docs/USAGE_ZH.md`）](./docs/USAGE_ZH.md)** — 8 件套自动激活说明、按需覆盖/禁用单项插件、Linux 黄金启动参数、全量配置项、环境变量、编程 API 与排查指南。
 - 👉 **[贡献指南（`CONTRIBUTING_ZH.md`）](./CONTRIBUTING_ZH.md)** — 本地源码编译、PR 必跑门禁与发版流程。
 - 👉 **[安全政策（`SECURITY.md`）](./SECURITY.md)** — 安全边界说明与私密漏洞披露渠道。
 
