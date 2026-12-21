@@ -153,8 +153,8 @@ jobs:
               export PATH="/cargo-bin:/cargo/bin:$PATH"
               rustc --version
               cargo --version
-              gcc --version | head -n 1
-              ldd --version | head -n 1
+              gcc --version | sed -n "1p"
+              ldd --version | sed -n "1p"
               cargo build --release --target "$TARGET"
             '
           cp "native/target/${TARGET}/release/libdsh_rust_optimize_native.so" "native/${ASSET}.tmp"
