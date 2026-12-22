@@ -1,6 +1,6 @@
 <div align="center">
   <h1>dsh-rust-optimize</h1>
-  <p><b>让 DeepSeek Harness (DSH) 稳态内存最高直降 68%、彻底消除万级会话启动卡顿与侧边栏假死的 Rust N-API v3 加速套件 —— 5 平台预编译开箱即用，无需安装 Rust 环境。</b></p>
+  <p><b>让 DeepSeek Harness (DSH) 稳态内存最高直降 68%、全面加速检索与工作区交互的进程内 Rust N-API v5 引擎，并内置 2.3 MB/容器、零训推漂移的 Rust 远程执行面（适用于高并发 RL Rollout 与隔离沙箱）。</b></p>
 
   <p>
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml/badge.svg" /></a>
@@ -8,7 +8,7 @@
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/releases"><img alt="Release" src="https://img.shields.io/github/v/release/omdsh-dev/dsh-rust-optimize" /></a>
     <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" /></a>
     <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22-339933.svg" />
-    <img alt="Rust N-API" src="https://img.shields.io/badge/Rust-N--API%20v3-dea584.svg" />
+    <img alt="Rust N-API" src="https://img.shields.io/badge/Rust-N--API%20v5-dea584.svg" />
     <img alt="Platforms" src="https://img.shields.io/badge/prebuilt-linux%20%7C%20macOS%20%7C%20win-blue.svg" />
   </p>
 
@@ -69,11 +69,25 @@ Linux x86_64，Node.js 24，release 构建（单文件 ~48.5 KiB）：
 | **`@file` 每次敲键模糊排序（20,401 条）** | 3.54 ms | **0.51 ms** | **提速 6.94×（亚毫秒响应）** |
 | **`workspaceFiles.search`（20k 文件，超上限两阶段）** | 40.7 ms | **18.7 ms** | **提速 2.18×** |
 
+### 4. Rust 远程执行面基准（`dsh-exec-agent`：高并发 RL Rollout 与隔离沙箱）
+
+Linux x64，Node.js 24 LTS，release 静态代理（**842 KB** 二进制，严格有界 `<= 7` 线程），经多路复用 Unix Socket（`0600`）对比官方本地 Node 插件，并在真实 4 轮 `headless`（`write`/`read`/`edit`/`bash`）上验证 **100% 逐字节输出一致**：
+
+| 测试项 / 内存占用 | 上游本地 Node DSH | 启用 `dsh-exec-agent`（Unix Socket） | 实测提升 / 节省 |
+| :--- | ---: | ---: | ---: |
+| **单容器执行面内存（`VmRSS`）** | ~267 MB（`headless` Node） | **2.27–2.52 MB**（10 容器合计 **22 MB**） | **单容器缩小 ~105×** |
+| **`fs.readText`（200 次均值）** | 144 µs | **86 µs** | **提速 1.67×** |
+| **`fs.writeText` + `fs.editText`（50 轮均值）** | 0.94 ms | **0.43 ms** | **提速 2.19×** |
+| **`subprocess.spawn`（`sh -c "echo ok"`，30 次均值）** | 4.53 ms | **1.26 ms** | **提速 3.60×** |
+| **10 MiB 暴走 stdout 截断（`maxBytes: 4096`）** | 15.7 ms | **11.4 ms**（容器侧原地截断） | **提速 1.38×，大日志不进 Node 堆** |
+| **真 Linux PTY 拉起 + `echo` 首包往返** | 33.6 ms（`node-pty`） | **12.4 ms**（纯 Rust `openpty`） | **提速 2.71×** |
+| **真实 4 轮 `dsh --profile headless`（`write`/`read`/`edit`/`bash`）** | 峰值 267.4 MB / 1,418 ms | **峰值 258.7 MB / 1,419 ms** | **逐字节 100% 一致（零漂移）** |
+
 ---
 
 ## 核心加速能力一览
 
-8 个即插即用 Cordis 插件分别击穿大规模会话管理、高并发沙箱 Rollout 与工作区交互的 8 大热点瓶颈：
+**8 个默认自动激活的进程内 N-API v5 插件**（`cordis.patch.yml`）+ **3 个按需启用的进程外 Rust 执行面插件**（`exec.cordis.patch.yml`）：
 
 | 原版 DSH 痛点 | 插件导出 | Rust 加速方式 |
 | --- | --- | --- |
@@ -85,42 +99,19 @@ Linux x86_64，Node.js 24，release 构建（单文件 ~48.5 KiB）：
 | **`bash` 等子进程大输出刷屏同步 `fs.writeSync` 阻塞事件循环** | `dsh-rust-optimize/subprocess` | 无侵入包装 `ctx.subprocess.spawn`（保留 systemd-run/Job/PTY），堆外固定环形缓冲 + 后台聚合批量异步写 spill |
 | **敲 `@file` 单线程 JS 扫 5 万文件并全量排序** | `dsh-rust-optimize/file-reference` | 按层并行 Rayon BFS + 堆外预小写索引 + 1:1 复现上游精确打分与 UTF-16 tie-break |
 | **`workspaceFiles.search` 超上限二次重启单线程 `rg` 与重复扫祖先目录** | `dsh-rust-optimize/workspace-files` | 进程内 `ignore` 遍历 + `HashSet` 祖先目录去重 + 确定性浅层优先 Top-K 排序 |
+| **高并发 RL 每容器吃 ~200 MB Node 内存、另写内核又有训推漂移风险** *（按需启用）* | `dsh-rust-optimize/exec-client` + `/exec-fs` + `/exec-subprocess` | 仅替换 `ctx.fs` 与 `ctx.subprocess`（含真 Linux PTY `spawnTerminal`），通过 Unix Socket / TCP+Token 接管 **842 KB / 2.3 MB RSS** 的 Rust `dsh-exec-agent`，上层官方 `agent-loop`、提示词与工具原封不动零漂移 |
 
 ---
 
 ## 系统架构
 
-```text
-                         ┌────────────────────────────────────────────────┐
-                         │  DSH 宿主进程（Node.js 22/24 / V8）             │
-                         │                                                │
-                         │  会话优化套件：                                  │
-                         │  • /projcache       （惰性投影缓存）             │
-                         │  • /persistence     （增量列表索引）             │
-                         │  • /query           （FTS5 检索 + 冷缓存）       │
-                         │  • /history         （窗口化冷历史 + 快速 RPC）   │
-  dsh-rust-optimize ────▶│  工具与工作区套件：                              │
-                         │  • /search-tools    （进程内 glob / grep）       │
-                         │  • /subprocess      （堆外环形缓冲 + 异步 spill） │
-                         │  • /file-reference  （堆外 @file 并行索引/打分）  │
-                         │  • /workspace-files （进程内工作区文件搜索）      │
-                         │  • /native          （契约验签桥接层）           │
-                         └───────────────────────┬────────────────────────┘
-                                                 │ N-API（契约 v5；缺失/禁用 → 纯 Node 回退）
-                         ┌───────────────────────▼────────────────────────┐
-                         │  dsh-rust-optimize-native (.node)              │
-                         │  • cgroup 感知 Tokio (1..2w) + Rayon (1..4)    │
-                         │  • Rollout 低占用预设 + 自动 malloc_trim(0)     │
-                         │  • 内嵌 ripgrep crate (ignore/grep-regex/search)│
-                         │  • 堆外 Zstd LRU 与子进程环形缓冲                │
-                         │  • 内置 SQLite（WAL + FTS5 + frame-store）      │
-                         └───────────────────────┬────────────────────────┘
-                                                 │ 100% 兼容上游存储与工具契约
-                         ┌───────────────────────▼────────────────────────┐
-                         │  JSONL/Zstd 日志、session-index.next.sqlite、   │
-                         │  session_projcache、工作区文件树、spill 文件     │
-                         └────────────────────────────────────────────────┘
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-light.svg" />
+    <img alt="dsh-rust-optimize dual-plane architecture diagram" src="./docs/assets/architecture-light.svg" width="100%" />
+  </picture>
+</p>
 
 ### cgroup 感知与高并发 Rollout 友好的自适应线程池
 

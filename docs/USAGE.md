@@ -262,6 +262,33 @@ Extends upstream `@deepseek-ai/dsh-session-query-sqlite` `Config` with:
 | `timeoutMs` | upstream / `30000` | Search timeout deadline in milliseconds |
 | `threads` | cgroup-aware auto | Optional explicit worker thread override (`1..=16`) |
 
+### Opt-In Rust Remote Execution Plane (`exec-client` / `exec-fs` / `exec-subprocess`)
+
+Use `exec.cordis.patch.yml` (Linux) when you want a shared Node.js DSH control plane to drive local or remote containers through the **842 KB / ~2.3 MB RSS** `dsh-exec-agent` binary with zero train–serve skew:
+
+```bash
+# 1. Build the Rust execution agent binary (outputs bin/dsh-exec-agent)
+pnpm run build:exec
+
+# 2. Local single-host headless test (auto-spawns dsh-exec-agent over private Unix socket)
+dsh --profile headless --patch ./node_modules/dsh-rust-optimize/exec.cordis.patch.yml "your task"
+
+# 3. Inside an RL / sandbox container (explicit Unix socket or authenticated TCP)
+./bin/dsh-exec-agent --unix /run/dsh-exec/rollout-01.sock
+# or across hosts:
+DSH_EXEC_TOKEN="your-secret" ./bin/dsh-exec-agent --tcp 0.0.0.0:9440
+```
+
+| Plugin / Option | Default | Description |
+| --- | --- | --- |
+| `exec-client` → `endpoint` | — | Explicit `unix:/path/to/sock` or `tcp://host:port` target |
+| `exec-client` → `token` | — | Optional shared secret verified in constant time during `hello` |
+| `exec-client` → `autoSpawn` | `true` | Auto-spawn local `bin/dsh-exec-agent` when `endpoint` is omitted |
+| `exec-client` → `agentBin` | `DSH_RUST_EXEC_BIN` / `bin/dsh-exec-agent` | Explicit path to the `dsh-exec-agent` binary |
+| `exec-fs` → `cwd` | agent cwd | Default working directory in the remote execution world |
+| `exec-fs` → `sameHostFs` | `true` if `autoSpawn`, else `false` | Enables `processPathFromHostPath` and local `watch()` when sharing the host filesystem |
+| `exec-subprocess` | — | Implements `resolveExecutable`, `terminalEnvironment`, `spawn` (with in-container bounded `collect` + `0600` spill), and real Linux PTY `spawnTerminal` |
+
 ---
 
 ## 5. Environment Variables & Addon Resolution Order
@@ -281,6 +308,8 @@ Extends upstream `@deepseek-ai/dsh-session-query-sqlite` `Config` with:
 | `DSH_RUST_OPTIMIZE_RELEASE_REPO` | Override GitHub `<owner>/<repo>` for prebuilt downloads (default: `omdsh-dev/dsh-rust-optimize`) |
 | `DSH_RUST_OPTIMIZE_RELEASE_TAG` | Override release tag (default: `v<package.json version>`) |
 | `DSH_RUST_OPTIMIZE_QUIET=1` | Suppress informational download logs during `postinstall` |
+| `DSH_RUST_EXEC_BIN` | Explicit path to `dsh-exec-agent` binary for `exec-client` `autoSpawn` |
+| `DSH_EXEC_TOKEN` | Shared bearer token read by `dsh-exec-agent` when `--token` is not passed |
 
 **Addon resolution order:**
 1. `DSH_RUST_OPTIMIZE_NATIVE_PATH` (explicit override, when set)

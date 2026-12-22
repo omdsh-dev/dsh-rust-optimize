@@ -262,6 +262,33 @@ export MALLOC_ARENA_MAX=2
 | `timeoutMs` | 上游配置 / `30000` | 搜索超时阈值（毫秒） |
 | `threads` | cgroup 感知自适应 | 可选显式搜索线程覆盖（`1..=16`） |
 
+### 按需启用 Rust 远程执行面（`exec-client` / `exec-fs` / `exec-subprocess`）
+
+在 Linux 本机隔离或高并发 RL 多容器集群中，可通过 `exec.cordis.patch.yml` 将 `ctx.fs` 和 `ctx.subprocess`（含真 Linux PTY）代理到仅 **842 KB / ~2.3 MB RSS** 的独立 Rust `dsh-exec-agent` 进程，上层保持官方 DSH 控制面零训推漂移：
+
+```bash
+# 1. 编译 Rust 执行代理（产物位于 bin/dsh-exec-agent）
+pnpm run build:exec
+
+# 2. 本机 headless 直接试跑（autoSpawn 自动经私有 Unix Socket 拉起代理）
+dsh --profile headless --patch ./node_modules/dsh-rust-optimize/exec.cordis.patch.yml "your task"
+
+# 3. 在 RL / 沙箱容器内独立运行（Unix Socket 或带 Token 鉴权的 TCP）
+./bin/dsh-exec-agent --unix /run/dsh-exec/rollout-01.sock
+# 跨主机部署：
+DSH_EXEC_TOKEN="your-secret" ./bin/dsh-exec-agent --tcp 0.0.0.0:9440
+```
+
+| 插件 / 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `exec-client` → `endpoint` | — | 远程代理地址（`unix:/path/to/sock` 或 `tcp://host:port`） |
+| `exec-client` → `token` | — | 可选共享鉴权密钥（`hello` 阶段恒定时间校验） |
+| `exec-client` → `autoSpawn` | `true` | 未填 `endpoint` 时自动拉起本机 `bin/dsh-exec-agent` |
+| `exec-client` → `agentBin` | `DSH_RUST_EXEC_BIN` / `bin/dsh-exec-agent` | 显式指定 `dsh-exec-agent` 二进制路径 |
+| `exec-fs` → `cwd` | 代理当前目录 | 远程执行世界里的默认工作目录 |
+| `exec-fs` → `sameHostFs` | `autoSpawn` 时为 `true`，远程为 `false` | 与宿主机共享文件系统时启用 `processPathFromHostPath` 和本地 `watch()` |
+| `exec-subprocess` | — | 完整实现 `resolveExecutable`、`terminalEnvironment`、`spawn`（容器内原地 `maxBytes` 截断 + `0600` spill）及真 Linux PTY `spawnTerminal` |
+
 ---
 
 ## 5. 环境变量与 `.node` 查找优先级
@@ -281,6 +308,8 @@ export MALLOC_ARENA_MAX=2
 | `DSH_RUST_OPTIMIZE_RELEASE_REPO` | 覆盖下载仓库 `<owner>/<repo>`（默认 `omdsh-dev/dsh-rust-optimize`） |
 | `DSH_RUST_OPTIMIZE_RELEASE_TAG` | 覆盖下载版本标签（默认 `v<package.json version>`） |
 | `DSH_RUST_OPTIMIZE_QUIET=1` | 静默 `postinstall` 提示日志 |
+| `DSH_RUST_EXEC_BIN` | `exec-client` `autoSpawn` 时显式指定 `dsh-exec-agent` 二进制路径 |
+| `DSH_EXEC_TOKEN` | `dsh-exec-agent` 启动时读取的共享鉴权密钥（未传 `--token` 时生效） |
 
 **原生模块查找顺序：**
 1. `DSH_RUST_OPTIMIZE_NATIVE_PATH`（显式指定优先）

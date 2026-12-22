@@ -1,6 +1,6 @@
 <div align="center">
   <h1>dsh-rust-optimize</h1>
-  <p><b>Cut DeepSeek Harness (DSH) memory by up to 68% and eliminate cold-session &amp; sidebar stalls with a drop-in Rust N-API v3 engine — prebuilt for 5 platforms, zero Rust toolchain required.</b></p>
+  <p><b>Cut DeepSeek Harness (DSH) memory by up to 68%, accelerate search &amp; workspace hot paths with an in-process Rust N-API v5 engine, and scale RL rollouts to 2.3 MB/container with a zero-skew Rust execution plane.</b></p>
 
   <p>
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml/badge.svg" /></a>
@@ -8,7 +8,7 @@
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/releases"><img alt="Release" src="https://img.shields.io/github/v/release/omdsh-dev/dsh-rust-optimize" /></a>
     <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" /></a>
     <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22-339933.svg" />
-    <img alt="Rust N-API" src="https://img.shields.io/badge/Rust-N--API%20v3-dea584.svg" />
+    <img alt="Rust N-API" src="https://img.shields.io/badge/Rust-N--API%20v5-dea584.svg" />
     <img alt="Platforms" src="https://img.shields.io/badge/prebuilt-linux%20%7C%20macOS%20%7C%20win-blue.svg" />
   </p>
 
@@ -69,11 +69,25 @@ Measured with strict 1:1 upstream parity (Node.js 24, release LTO addon, Apple S
 | **`@file` Per-Keystroke Fuzzy Ranking (20,401 entries)** | 3.54 ms | **0.51 ms** | **6.94× faster (sub-ms)** |
 | **`workspaceFiles.search` (20k files, over-cap two-pass)** | 40.7 ms | **18.7 ms** | **2.18× faster** |
 
+### 4. Rust Remote Execution Plane (`dsh-exec-agent` for RL & Isolated Sandboxes)
+
+Measured on Linux x64, Node.js 24 LTS, release binary (`842 KB`, bounded `<= 7` threads) over a multiplexed Unix socket (`0600`) with **100% bit-for-bit `headless` tool parity** (`write`, `read`, `edit`, `bash`):
+
+| Workload / Footprint | Stock Local Node DSH | With `dsh-exec-agent` (Unix Socket) | Speedup / Savings |
+| --- | ---: | ---: | ---: |
+| **Per-Container Execution Footprint (`VmRSS`)** | ~267 MB (`headless` Node) | **2.27–2.52 MB** (10 containers = **22 MB**) | **~105× smaller / container** |
+| **`fs.readText` (200× avg)** | 144 µs | **86 µs** | **1.67× faster** |
+| **`fs.writeText` + `fs.editText` (50× avg)** | 0.94 ms | **0.43 ms** | **2.19× faster** |
+| **`subprocess.spawn` (`sh -c "echo ok"`, 30× avg)** | 4.53 ms | **1.26 ms** | **3.60× faster** |
+| **10 MiB stdout Flood Collect (`maxBytes: 4096`)** | 15.7 ms | **11.4 ms** (stays in-container) | **1.38× faster, zero wire bloat** |
+| **Real Linux PTY Spawn + `echo` Roundtrip** | 33.6 ms (`node-pty`) | **12.4 ms** (pure Rust `openpty`) | **2.71× faster** |
+| **4-Turn Real `dsh --profile headless` (`write`/`read`/`edit`/`bash`)** | 267.4 MB peak / 1,418 ms | **258.7 MB peak / 1,419 ms** | **Bit-for-bit identical output** |
+
 ---
 
 ## What It Accelerates
 
-Eight drop-in Cordis plugins target both large-corpus session overhead and dense benchmark / RL rollout & workspace search hot paths:
+**8 auto-activated in-process N-API v5 plugins** (`cordis.patch.yml`) + **3 opt-in out-of-process Rust execution plane plugins** (`exec.cordis.patch.yml`):
 
 | Bottleneck in Stock DSH | Plugin Export | How Rust Solves It |
 | --- | --- | --- |
@@ -85,42 +99,19 @@ Eight drop-in Cordis plugins target both large-corpus session overhead and dense
 | **Blocking `fs.writeSync` & `Buffer.concat` on large `bash` stdout floods** | `dsh-rust-optimize/subprocess` | Non-intrusive `ctx.subprocess.spawn` wrapper with off-heap fixed ring buffer + coalesced background async spill writer |
 | **Single-threaded JS BFS & 50k-path sorting on every `@file` keystroke** | `dsh-rust-optimize/file-reference` | Off-heap level-parallel Rayon BFS + pre-lowercased index + exact 1:1 upstream scoring & UTF-16 tie-break |
 | **Double `rg --files` spawns & repeated ancestor scans in `workspaceFiles.search`** | `dsh-rust-optimize/workspace-files` | In-process `ignore` walk + deduplicated ancestor inference + deterministic shallow-first top-K sort |
+| **~200 MB Node RSS per RL sandbox container & train–serve skew risk** *(opt-in)* | `dsh-rust-optimize/exec-client` + `/exec-fs` + `/exec-subprocess` | Replaces `ctx.fs` & `ctx.subprocess` (including real Linux PTY `spawnTerminal`) over Unix socket / TCP+Token to an **842 KB / 2.3 MB RSS** Rust `dsh-exec-agent` while keeping official DSH `agent-loop`, prompts, and tools unmodified |
 
 ---
 
 ## Architecture
 
-```text
-                         ┌────────────────────────────────────────────────┐
-                         │  DSH Host Process (Node.js 22/24 / V8)         │
-                         │                                                │
-                         │  Session Suite:                                │
-                         │  • /projcache       (lazy projection cache)    │
-                         │  • /persistence     (incremental listing idx)  │
-                         │  • /query           (FTS5 + cold cache query)  │
-                         │  • /history         (windowed reads + fastRPC) │
-  dsh-rust-optimize ────▶│  Tools & Workspace Suite:                      │
-                         │  • /search-tools    (in-proc glob/grep)        │
-                         │  • /subprocess      (off-heap ring + spill)    │
-                         │  • /file-reference  (off-heap @file BFS/rank)  │
-                         │  • /workspace-files (in-proc workspace search) │
-                         │  • /native          (contract-verified bridge) │
-                         └───────────────────────┬────────────────────────┘
-                                                 │ N-API (contract v5; fallback → pure Node.js)
-                         ┌───────────────────────▼────────────────────────┐
-                         │  dsh-rust-optimize-native (.node)              │
-                         │  • Cgroup-aware Tokio (1..2w) + Rayon (1..4)   │
-                         │  • Rollout low-footprint preset + malloc_trim  │
-                         │  • Ripgrep crates (ignore/grep-regex/searcher) │
-                         │  • Off-heap Zstd LRU & subprocess ring buffers │
-                         │  • Bundled SQLite (WAL + FTS5 + frame-store)   │
-                         └───────────────────────┬────────────────────────┘
-                                                 │ 100% upstream-compatible storage & I/O
-                         ┌───────────────────────▼────────────────────────┐
-                         │  JSONL/Zstd logs, session-index.next.sqlite,   │
-                         │  session_projcache, workspace trees, spill     │
-                         └────────────────────────────────────────────────┘
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-light.svg" />
+    <img alt="dsh-rust-optimize dual-plane architecture diagram" src="./docs/assets/architecture-light.svg" width="100%" />
+  </picture>
+</p>
 
 ### Cgroup-Aware & Rollout-Ready Adaptive Threading
 
