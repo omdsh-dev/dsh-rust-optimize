@@ -314,4 +314,91 @@ describeIfAgent("dsh-rust-optimize exec plane end-to-end parity", () => {
     expect(hello.pid).toBe(proc.pid);
     await goodClient.close();
   });
+
+  it("handles rapid fast-exiting subprocess bursts and immediate-exit PTYs without dropping exit events", async () => {
+    const dir = await makeTempDir("dsh-rust-exec-burst-");
+    const ctx = await mountCordisStack(dir);
+    const shPath = await ctx.subprocess.resolveExecutable("sh");
+
+    // 60 concurrent fast piped commands: forces Response + proc.chunk + proc.streamEnd + proc.exit
+    // into the same socket data chunk before readyHandle.then() microtasks run.
+    const pipeRuns = Array.from({ length: 60 }, (_, i) =>
+      (async () => {
+        const handle = ctx.subprocess.spawn({
+          argv: [shPath, "-c", `printf 'pipe-${i}'`],
+          cwd: dir,
+          graceMs: 1000,
+          stdio: { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+        });
+        const chunks: Buffer[] = [];
+        handle.stdout!.on("data", (c: Buffer) => chunks.push(c));
+        const outcome = await handle.done;
+        expect(outcome).toEqual({ exitCode: 0, signal: null });
+        expect(Buffer.concat(chunks).toString("utf8")).toBe(`pipe-${i}`);
+      })(),
+    );
+
+    // 60 concurrent fast collected commands (matching rg / git rev-parse patterns).
+    const collectRuns = Array.from({ length: 60 }, (_, i) =>
+      (async () => {
+        const handle = ctx.subprocess.spawn({
+          argv: [shPath, "-c", `printf 'collect-${i}'`],
+          cwd: dir,
+          graceMs: 1000,
+          stdio: {
+            stdin: "ignore",
+            stdout: { maxBytes: 4096 },
+            stderr: { maxBytes: 4096 },
+          },
+        });
+        const outcome = await handle.done;
+        expect(outcome).toEqual({ exitCode: 0, signal: null });
+        expect(handle.collected.stdout!.readFrom(0).text).toBe(`collect-${i}`);
+      })(),
+    );
+
+    // 10 fast non-zero exits (e.g. git rev-parse in a non-git directory exiting 128 in <1ms).
+    const failRuns = Array.from({ length: 10 }, () =>
+      (async () => {
+        const handle = ctx.subprocess.spawn({
+          argv: [shPath, "-c", "exit 128"],
+          cwd: dir,
+          graceMs: 1000,
+          stdio: {
+            stdin: "ignore",
+            stdout: { maxBytes: 1024 },
+            stderr: { maxBytes: 1024 },
+          },
+        });
+        expect(await handle.done).toEqual({ exitCode: 128, signal: null });
+      })(),
+    );
+
+    await Promise.all([...pipeRuns, ...collectRuns, ...failRuns]);
+
+    // Immediate-exit PTYs: pty.output + pty.exit can arrive in the same frame as pty.spawn Response.
+    const ptyRuns = Array.from({ length: 5 }, (_, i) =>
+      (async () => {
+        const pty = await ctx.subprocess.spawnTerminal({
+          argv: [shPath, "-c", `printf 'FAST_PTY_${i}\\n'`],
+          cwd: dir,
+          rows: 24,
+          cols: 80,
+          terminalType: "xterm-256color",
+          graceMs: 500,
+        });
+        let out = "";
+        const drained = new Promise<void>((res) => {
+          pty.output.on("data", (c: Buffer) => {
+            out += c.toString("utf8");
+          });
+          pty.output.once("end", res);
+        });
+        const [outcome] = await Promise.all([pty.done, drained]);
+        expect(outcome).toEqual({ exitCode: 0, signal: null });
+        expect(out).toContain(`FAST_PTY_${i}`);
+      })(),
+    );
+    await Promise.all(ptyRuns);
+  }, 15_000);
 });

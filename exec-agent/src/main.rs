@@ -5,7 +5,9 @@ mod pty;
 
 use crate::fs::handle_fs_op;
 use crate::proc::ProcessManager;
-use crate::protocol::{ct_eq, read_frame, write_frame, WireError, WireMessage, WireRequest};
+use crate::protocol::{
+    ct_eq, read_frame, write_frame, ResponseGate, WireError, WireMessage, WireRequest,
+};
 use crate::pty::PtyManager;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
@@ -267,17 +269,18 @@ async fn serve_connection<R, W>(
         let proc_clone = proc_mgr.clone();
         let pty_clone = pty_mgr.clone();
         tokio::spawn(async move {
+            let (response_gate, response_waiter) = ResponseGate::new();
             let outcome = if req.op.starts_with("fs.") {
                 tokio::task::spawn_blocking(move || handle_fs_op(&req.op, req.params))
                     .await
                     .unwrap_or_else(|e| Err(WireError::new("FS_IO_ERROR", e.to_string())))
             } else if req.op.starts_with("proc.") {
                 proc_clone
-                    .handle_op(&req.op, req.params, tx_clone.clone())
+                    .handle_op(&req.op, req.params, tx_clone.clone(), response_waiter)
                     .await
             } else if req.op.starts_with("pty.") {
                 pty_clone
-                    .handle_op(&req.op, req.params, tx_clone.clone())
+                    .handle_op(&req.op, req.params, tx_clone.clone(), response_waiter)
                     .await
             } else {
                 Err(WireError::new(
@@ -301,6 +304,7 @@ async fn serve_connection<R, W>(
                 },
             };
             let _ = tx_clone.send(resp);
+            response_gate.release();
         });
     }
 

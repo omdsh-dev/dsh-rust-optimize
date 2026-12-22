@@ -135,6 +135,7 @@ export class RustExecClient {
     const err = new RustExecError({ code: "CLOSED", message: "dsh-exec client closed" });
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
+    this.emitLocalEvent("__client.closed", { reason: "closed" });
     if (this.socket !== undefined) {
       this.socket.destroy();
       this.socket = undefined;
@@ -374,12 +375,16 @@ export class RustExecClient {
       }
     } else if (msg.kind === "event" && typeof msg.event === "string") {
       const payload = (msg.payload ?? {}) as Record<string, unknown>;
-      for (const listener of this.listeners) {
-        try {
-          listener(msg.event, payload);
-        } catch {
-          // Isolate event listener errors from the socket dispatch loop.
-        }
+      this.emitLocalEvent(msg.event, payload);
+    }
+  }
+
+  private emitLocalEvent(event: string, payload: Record<string, unknown>): void {
+    for (const listener of Array.from(this.listeners)) {
+      try {
+        listener(event, payload);
+      } catch {
+        // Isolate event listener errors from the socket dispatch loop.
       }
     }
   }
@@ -396,6 +401,7 @@ export class RustExecClient {
     });
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
+    this.emitLocalEvent("__client.closed", { reason: "disconnected" });
   }
 }
 

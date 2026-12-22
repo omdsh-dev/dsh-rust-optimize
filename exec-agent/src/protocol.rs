@@ -1,9 +1,78 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::{Arc, Condvar, Mutex};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::watch;
 
 /// Hard ceiling for a single IPC frame (64 MiB).
 pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+/// Ordering barrier released immediately after an RPC `WireMessage::Response` is
+/// enqueued into the outbound channel, ensuring spawn-triggered `WireMessage::Event`
+/// frames can never overtake their `Response` on the wire.
+pub struct ResponseGate {
+    watch_tx: watch::Sender<bool>,
+    sync: Arc<(Mutex<bool>, Condvar)>,
+}
+
+#[derive(Clone)]
+pub struct ResponseWaiter {
+    watch_rx: watch::Receiver<bool>,
+    sync: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl ResponseGate {
+    pub fn new() -> (Self, ResponseWaiter) {
+        let (watch_tx, watch_rx) = watch::channel(false);
+        let sync = Arc::new((Mutex::new(false), Condvar::new()));
+        (
+            Self {
+                watch_tx,
+                sync: sync.clone(),
+            },
+            ResponseWaiter { watch_rx, sync },
+        )
+    }
+
+    pub fn release(&self) {
+        let _ = self.watch_tx.send(true);
+        let (lock, cvar) = &*self.sync;
+        if let Ok(mut ready) = lock.lock() {
+            if !*ready {
+                *ready = true;
+                cvar.notify_all();
+            }
+        }
+    }
+}
+
+impl Drop for ResponseGate {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl ResponseWaiter {
+    pub async fn wait_async(&self) {
+        let mut rx = self.watch_rx.clone();
+        if *rx.borrow() {
+            return;
+        }
+        let _ = rx.wait_for(|&ready| ready).await;
+    }
+
+    pub fn wait_blocking(&self) {
+        let (lock, cvar) = &*self.sync;
+        if let Ok(mut ready) = lock.lock() {
+            while !*ready {
+                match cvar.wait(ready) {
+                    Ok(guard) => ready = guard,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct WireRequest {

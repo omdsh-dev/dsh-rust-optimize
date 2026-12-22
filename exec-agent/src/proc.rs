@@ -1,4 +1,4 @@
-use crate::protocol::{WireError, WireMessage};
+use crate::protocol::{ResponseWaiter, WireError, WireMessage};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -214,8 +214,11 @@ struct ManagedProcess {
     terminating: Arc<Mutex<bool>>,
 }
 
+const MAX_RETAINED_EXITED_PROCS: usize = 512;
+
 pub struct ProcessManager {
     procs: Arc<Mutex<HashMap<u64, Arc<ManagedProcess>>>>,
+    exited_order: Arc<Mutex<VecDeque<u64>>>,
     spill_dir: PathBuf,
 }
 
@@ -224,6 +227,7 @@ impl ProcessManager {
         let spill_dir = std::env::temp_dir().join(format!("dsh-exec-spill-{}", std::process::id()));
         Self {
             procs: Arc::new(Mutex::new(HashMap::new())),
+            exited_order: Arc::new(Mutex::new(VecDeque::new())),
             spill_dir,
         }
     }
@@ -233,10 +237,11 @@ impl ProcessManager {
         op: &str,
         params: Value,
         events_tx: mpsc::UnboundedSender<WireMessage>,
+        response_waiter: ResponseWaiter,
     ) -> Result<Value, WireError> {
         match op {
             "proc.resolveExecutable" => op_resolve_executable(params),
-            "proc.spawn" => self.op_spawn(params, events_tx).await,
+            "proc.spawn" => self.op_spawn(params, events_tx, response_waiter).await,
             "proc.stdin" => self.op_stdin(params).await,
             "proc.stdinClose" => self.op_stdin_close(params).await,
             "proc.readCollected" => self.op_read_collected(params),
@@ -265,6 +270,7 @@ impl ProcessManager {
         &self,
         params: Value,
         events_tx: mpsc::UnboundedSender<WireMessage>,
+        response_waiter: ResponseWaiter,
     ) -> Result<Value, WireError> {
         let spec: SpawnParams = serde_json::from_value(params).map_err(|e| {
             WireError::new("SUBPROCESS_SPAWN_FAILED", format!("invalid spawn spec: {e}"))
@@ -357,6 +363,7 @@ impl ProcessManager {
             out_pipe,
             stdout_collected.clone(),
             events_tx.clone(),
+            response_waiter.clone(),
         );
         let err_task = spawn_reader(
             handle_id,
@@ -364,6 +371,7 @@ impl ProcessManager {
             err_pipe,
             stderr_collected.clone(),
             events_tx.clone(),
+            response_waiter.clone(),
         );
 
         let done_notify = Arc::new(Notify::new());
@@ -384,6 +392,8 @@ impl ProcessManager {
         }
 
         let grace_ms = managed.grace_ms;
+        let procs_ref = self.procs.clone();
+        let exited_order_ref = self.exited_order.clone();
         tokio::spawn(async move {
             let status = child.wait().await;
             // Drain pipes bounded by graceMs so an inherited fd from a survivor cannot hang exit.
@@ -418,6 +428,7 @@ impl ProcessManager {
             }
             done_notify.notify_waiters();
 
+            response_waiter.wait_async().await;
             let _ = events_tx.send(WireMessage::Event {
                 event: "proc.exit".to_owned(),
                 payload: json!({
@@ -426,6 +437,24 @@ impl ProcessManager {
                     "signal": sig_name,
                 }),
             });
+
+            // Bound retained exited process metadata so long-lived daemons never grow unboundedly.
+            let mut evict_ids = Vec::new();
+            if let Ok(mut order) = exited_order_ref.lock() {
+                order.push_back(handle_id);
+                while order.len() > MAX_RETAINED_EXITED_PROCS {
+                    if let Some(old_id) = order.pop_front() {
+                        evict_ids.push(old_id);
+                    }
+                }
+            }
+            if !evict_ids.is_empty() {
+                if let Ok(mut map) = procs_ref.lock() {
+                    for old_id in evict_ids {
+                        map.remove(&old_id);
+                    }
+                }
+            }
         });
 
         Ok(json!({ "handleId": handle_id, "pid": pid }))
@@ -466,6 +495,10 @@ impl ProcessManager {
             .and_then(|v| v.as_str())
             .ok_or_else(|| WireError::new("SUBPROCESS_RUNNER_IPC_FAILED", "missing stream"))?;
         let from_byte = params.get("fromByte").and_then(|v| v.as_u64()).unwrap_or(0);
+        let consume = params
+            .get("consume")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let proc_entry = self.get_proc(handle_id)?;
         let slot = match stream {
             "stdout" => proc_entry.stdout_collected.as_ref(),
@@ -478,10 +511,15 @@ impl ProcessManager {
                 format!("stream {stream} is not in collect mode"),
             )
         })?;
-        let guard = slot
+        let mut guard = slot
             .lock()
             .map_err(|_| WireError::new("SUBPROCESS_RUNNER_FAILED", "collector lock poisoned"))?;
-        Ok(guard.read_from(from_byte))
+        let snapshot = guard.read_from(from_byte);
+        if consume {
+            guard.buf.clear();
+            guard.buf.shrink_to_fit();
+        }
+        Ok(snapshot)
     }
 
     async fn op_terminate(&self, params: Value) -> Result<Value, WireError> {
@@ -548,6 +586,11 @@ impl ProcessManager {
                 .unwrap_or(false),
             None => wait_fut.await,
         };
+        if exited {
+            if let Ok(mut map) = self.procs.lock() {
+                map.remove(&handle_id);
+            }
+        }
         Ok(json!({ "exited": exited }))
     }
 
@@ -581,6 +624,7 @@ fn spawn_reader<R>(
     pipe: Option<R>,
     collected: Option<Arc<Mutex<CollectedStream>>>,
     events_tx: mpsc::UnboundedSender<WireMessage>,
+    response_waiter: ResponseWaiter,
 ) -> Option<tokio::task::JoinHandle<()>>
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -588,6 +632,7 @@ where
     let mut reader = pipe?;
     Some(tokio::spawn(async move {
         let mut buf = [0u8; 16384];
+        let mut response_ready = false;
         loop {
             match reader.read(&mut buf).await {
                 Ok(0) => break,
@@ -597,6 +642,10 @@ where
                             guard.push(&buf[..n]);
                         }
                     } else {
+                        if !response_ready {
+                            response_waiter.wait_async().await;
+                            response_ready = true;
+                        }
                         let _ = events_tx.send(WireMessage::Event {
                             event: "proc.chunk".to_owned(),
                             payload: json!({
@@ -611,6 +660,9 @@ where
             }
         }
         if collected.is_none() {
+            if !response_ready {
+                response_waiter.wait_async().await;
+            }
             let _ = events_tx.send(WireMessage::Event {
                 event: "proc.streamEnd".to_owned(),
                 payload: json!({

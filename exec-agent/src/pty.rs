@@ -1,5 +1,5 @@
 use crate::proc::{parse_proc_stat, signal_to_name};
-use crate::protocol::{WireError, WireMessage};
+use crate::protocol::{ResponseWaiter, WireError, WireMessage};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -56,10 +56,11 @@ impl PtyManager {
         op: &str,
         params: Value,
         events_tx: mpsc::UnboundedSender<WireMessage>,
+        response_waiter: ResponseWaiter,
     ) -> Result<Value, WireError> {
         match op {
             "pty.environment" => op_environment(),
-            "pty.spawn" => self.op_spawn(params, events_tx),
+            "pty.spawn" => self.op_spawn(params, events_tx, response_waiter),
             "pty.write" => self.op_write(params),
             "pty.resize" => self.op_resize(params),
             "pty.inspectForeground" => self.op_inspect_foreground(params),
@@ -88,6 +89,7 @@ impl PtyManager {
         &self,
         params: Value,
         events_tx: mpsc::UnboundedSender<WireMessage>,
+        response_waiter: ResponseWaiter,
     ) -> Result<Value, WireError> {
         let spec: SpawnTerminalParams = serde_json::from_value(params).map_err(|e| {
             WireError::new("SUBPROCESS_SPAWN_FAILED", format!("invalid terminal spec: {e}"))
@@ -236,12 +238,18 @@ impl PtyManager {
         }
 
         let tx_out = events_tx.clone();
+        let reader_waiter = response_waiter.clone();
         let reader_handle = std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
+            let mut response_ready = false;
             loop {
                 match reader_file.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
+                        if !response_ready {
+                            reader_waiter.wait_blocking();
+                            response_ready = true;
+                        }
                         let _ = tx_out.send(WireMessage::Event {
                             event: "pty.output".to_owned(),
                             payload: json!({
@@ -267,13 +275,14 @@ impl PtyManager {
                 Ok(st) => (st.code(), st.signal().map(signal_to_name)),
                 Err(_) => (None, Some("SIGKILL".to_owned())),
             };
-            if let Ok(map) = ptys_ref.lock() {
-                if let Some(p) = map.get(&handle_id) {
+            if let Ok(mut map) = ptys_ref.lock() {
+                if let Some(p) = map.remove(&handle_id) {
                     if let Ok(mut c) = p.closed.lock() {
                         *c = true;
                     }
                 }
             }
+            response_waiter.wait_blocking();
             let _ = events_tx.send(WireMessage::Event {
                 event: "pty.exit".to_owned(),
                 payload: json!({

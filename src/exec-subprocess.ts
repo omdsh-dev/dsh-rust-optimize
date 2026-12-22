@@ -224,8 +224,14 @@ export default class RemoteRustSubprocessRuntime extends SubprocessRuntime {
       rejectExit = rej;
     });
 
-    const offEvents = client.onEvent((event, payload) => {
-      if (handleId === undefined || payload.handleId !== handleId) return;
+    const earlyEvents = new Map<
+      number,
+      Array<{ event: string; payload: Record<string, unknown> }>
+    >();
+    let settled = false;
+
+    const handleProcEvent = (event: string, payload: Record<string, unknown>): void => {
+      if (settled) return;
       if (event === "proc.chunk") {
         const chunk = Buffer.from(String(payload.dataB64 ?? ""), "base64");
         if (payload.stream === "stdout") stdoutPipe?.write(chunk);
@@ -234,7 +240,9 @@ export default class RemoteRustSubprocessRuntime extends SubprocessRuntime {
         if (payload.stream === "stdout") stdoutPipe?.end();
         else if (payload.stream === "stderr") stderrPipe?.end();
       } else if (event === "proc.exit") {
+        settled = true;
         offEvents();
+        const activeId = handleId!;
         const outcome: SubprocessOutcome = {
           exitCode: typeof payload.exitCode === "number" ? payload.exitCode : null,
           signal: typeof payload.signal === "string" ? (payload.signal as NodeJS.Signals) : null,
@@ -249,7 +257,12 @@ export default class RemoteRustSubprocessRuntime extends SubprocessRuntime {
                   nextOffset: number;
                   lossy: boolean;
                   spillPath?: string | null;
-                }>("proc.readCollected", { handleId, stream: "stdout", fromByte: 0 })
+                }>("proc.readCollected", {
+                  handleId: activeId,
+                  stream: "stdout",
+                  fromByte: 0,
+                  consume: true,
+                })
                 .then((snap) => stdoutCollector.applySnapshot(snap))
                 .catch(() => {}),
             );
@@ -262,7 +275,12 @@ export default class RemoteRustSubprocessRuntime extends SubprocessRuntime {
                   nextOffset: number;
                   lossy: boolean;
                   spillPath?: string | null;
-                }>("proc.readCollected", { handleId, stream: "stderr", fromByte: 0 })
+                }>("proc.readCollected", {
+                  handleId: activeId,
+                  stream: "stderr",
+                  fromByte: 0,
+                  consume: true,
+                })
                 .then((snap) => stderrCollector.applySnapshot(snap))
                 .catch(() => {}),
             );
@@ -275,6 +293,40 @@ export default class RemoteRustSubprocessRuntime extends SubprocessRuntime {
           resolveExit(outcome);
         });
       }
+    };
+
+    const offEvents = client.onEvent((event, payload) => {
+      if (event === "__client.closed") {
+        if (settled) return;
+        settled = true;
+        earlyEvents.clear();
+        offEvents();
+        stdoutPipe?.end();
+        stderrPipe?.end();
+        rejectExit(
+          new SubprocessError(
+            "dsh-exec-agent connection closed while subprocess was running",
+            "SUBPROCESS_RUNNER_IPC_FAILED",
+          ),
+        );
+        return;
+      }
+      if (event !== "proc.chunk" && event !== "proc.streamEnd" && event !== "proc.exit") {
+        return;
+      }
+      const id = Number(payload.handleId);
+      if (!Number.isFinite(id)) return;
+      if (handleId === undefined) {
+        let queue = earlyEvents.get(id);
+        if (!queue) {
+          queue = [];
+          earlyEvents.set(id, queue);
+        }
+        queue.push({ event, payload });
+        return;
+      }
+      if (id !== handleId) return;
+      handleProcEvent(event, payload);
     });
 
     const stdinSpec =
@@ -296,18 +348,30 @@ export default class RemoteRustSubprocessRuntime extends SubprocessRuntime {
       })
       .then((res) => {
         handleId = res.handleId;
-        if (terminated) {
+        const buffered = earlyEvents.get(handleId);
+        earlyEvents.clear();
+        if (buffered) {
+          for (const item of buffered) {
+            handleProcEvent(item.event, item.payload);
+          }
+        }
+        if (terminated && !settled) {
           void client.call("proc.terminate", { handleId }).catch(() => {});
         }
         return res.handleId;
       })
       .catch((error) => {
+        earlyEvents.clear();
         offEvents();
-        stdoutPipe?.end();
-        stderrPipe?.end();
-        const mapped = mapWireSubprocessError(error, `spawn(${JSON.stringify(spec.argv[0])})`);
-        rejectExit(mapped);
-        throw mapped;
+        if (!settled) {
+          settled = true;
+          stdoutPipe?.end();
+          stderrPipe?.end();
+          const mapped = mapWireSubprocessError(error, `spawn(${JSON.stringify(spec.argv[0])})`);
+          rejectExit(mapped);
+          throw mapped;
+        }
+        throw mapWireSubprocessError(error, `spawn(${JSON.stringify(spec.argv[0])})`);
       });
 
     void readyHandle.catch(() => {});
@@ -385,29 +449,58 @@ export default class RemoteRustSubprocessRuntime extends SubprocessRuntime {
       resolveDone = res;
     });
 
-    const earlyChunks = new Map<number, Buffer[]>();
-    const offEvents = client.onEvent((event, payload) => {
-      const id = Number(payload.handleId);
-      if (handleId === undefined) {
-        if (event === "pty.output") {
-          const list = earlyChunks.get(id) ?? [];
-          list.push(Buffer.from(String(payload.dataB64 ?? ""), "base64"));
-          earlyChunks.set(id, list);
-        }
-        return;
-      }
-      if (id !== handleId) return;
+    const earlyEvents = new Map<
+      number,
+      Array<{ event: string; payload: Record<string, unknown> }>
+    >();
+    let exited = false;
+    let registeredHandle: SubprocessTerminalHandle | undefined;
+
+    const handlePtyEvent = (event: string, payload: Record<string, unknown>): void => {
+      if (exited) return;
       if (event === "pty.output") {
         output.write(Buffer.from(String(payload.dataB64 ?? ""), "base64"));
       } else if (event === "pty.exit") {
+        exited = true;
         offEvents();
         output.end();
-        this.activePtys.delete(handle);
+        if (registeredHandle !== undefined) {
+          this.activePtys.delete(registeredHandle);
+        }
         resolveDone({
           exitCode: typeof payload.exitCode === "number" ? payload.exitCode : null,
           signal: typeof payload.signal === "string" ? (payload.signal as NodeJS.Signals) : null,
         });
       }
+    };
+
+    const offEvents = client.onEvent((event, payload) => {
+      if (event === "__client.closed") {
+        if (exited) return;
+        exited = true;
+        earlyEvents.clear();
+        offEvents();
+        output.end();
+        if (registeredHandle !== undefined) {
+          this.activePtys.delete(registeredHandle);
+        }
+        resolveDone({ exitCode: null, signal: "SIGKILL" });
+        return;
+      }
+      if (event !== "pty.output" && event !== "pty.exit") return;
+      const id = Number(payload.handleId);
+      if (!Number.isFinite(id)) return;
+      if (handleId === undefined) {
+        let queue = earlyEvents.get(id);
+        if (!queue) {
+          queue = [];
+          earlyEvents.set(id, queue);
+        }
+        queue.push({ event, payload });
+        return;
+      }
+      if (id !== handleId) return;
+      handlePtyEvent(event, payload);
     });
 
     let spawned: { handleId: number; pid: number };
@@ -426,19 +519,13 @@ export default class RemoteRustSubprocessRuntime extends SubprocessRuntime {
         spec.signal,
       );
     } catch (error) {
+      earlyEvents.clear();
       offEvents();
       output.end();
       throw mapWireSubprocessError(error, `spawnTerminal(${JSON.stringify(spec.argv[0])})`);
     }
 
-    handleId = spawned.handleId;
-    const buffered = earlyChunks.get(handleId);
-    earlyChunks.clear();
-    if (buffered) {
-      for (const chunk of buffered) output.write(chunk);
-    }
-
-    const activeId = handleId;
+    const activeId = spawned.handleId;
     const handle: SubprocessTerminalHandle = {
       pid: spawned.pid,
       output,
@@ -477,7 +564,18 @@ export default class RemoteRustSubprocessRuntime extends SubprocessRuntime {
       },
     };
 
-    this.activePtys.add(handle);
+    registeredHandle = handle;
+    handleId = activeId;
+    const buffered = earlyEvents.get(activeId);
+    earlyEvents.clear();
+    if (buffered) {
+      for (const item of buffered) {
+        handlePtyEvent(item.event, item.payload);
+      }
+    }
+    if (!exited) {
+      this.activePtys.add(handle);
+    }
     return handle;
   }
 }
