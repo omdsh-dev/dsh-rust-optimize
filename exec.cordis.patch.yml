@@ -1,0 +1,22 @@
+# Opt-in overlay enabling the Rust remote execution plane (`dsh-exec-agent`)
+# over DSH's official `ctx.fs` and `ctx.subprocess` capability seams.
+#
+# Use with `dsh --profile headless --patch <path>/exec.cordis.patch.yml`, or
+# include in a profile's `cordis.patch.yml` (override `endpoint` to connect to
+# a remote container over `unix:/path` or `tcp://host:port`).
+- id: fs-sandbox
+  disabled: true
+- id: subprocess
+  disabled: true
+- insert:
+    - id: rust-exec-client
+      name: "dsh-rust-optimize/exec-client"
+      config:
+        autoSpawn: true
+    - id: rust-exec-fs
+      name: "dsh-rust-optimize/exec-fs"
+      config:
+        cwd: !!js process.cwd()
+        sameHostFs: true
+    - id: rust-exec-subprocess
+      name: "dsh-rust-optimize/exec-subprocess"

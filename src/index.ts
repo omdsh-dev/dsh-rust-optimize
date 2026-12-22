@@ -89,3 +89,20 @@ export {
   type ArtifactIdentity,
   type Row,
 } from "./store.ts";
+export {
+  Config as ExecClientConfig,
+  RustExecClient,
+  RustExecError,
+  default as RustExecClientService,
+  resolveDefaultAgentBin,
+  type AgentHello,
+  type ClientPluginConfig,
+  type RustExecClientOptions,
+  type WireErrorPayload,
+} from "./exec-client.ts";
+export {
+  Config as ExecFsConfig,
+  default as RemoteRustFileSystem,
+  type RemoteFsConfig,
+} from "./exec-fs.ts";
+export { default as RemoteRustSubprocessRuntime } from "./exec-subprocess.ts";

@@ -1,6 +1,8 @@
 node_modules/
 lib/
 native/target/
+exec-agent/target/
+bin/
 *.node
 *.log
 .DS_Store
