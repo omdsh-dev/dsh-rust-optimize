@@ -19,6 +19,7 @@ import {
   createNativeCancelToken,
   isNativeLoaded,
   nativeWorkspaceSearchAsync,
+  type NativeWorkspaceSearchResult,
 } from "./native.ts";
 
 export const DEFAULT_WORKSPACE_SEARCH_MAX_RESULTS = 512;
@@ -36,6 +37,8 @@ export interface WorkspaceFilesOptimizeConfig {
   readonly timeoutMs?: number;
   /** Optional explicit search worker thread override (`1..=16`). */
   readonly threads?: number;
+  /** Route through `ctx.rustExec` (`dsh-exec-agent`) even when local N-API is loaded. */
+  readonly preferExecAgent?: boolean;
 }
 
 export const name = "workspace-files-rust";
@@ -79,9 +82,53 @@ interface WorkspaceFilesServiceLike {
 }
 
 interface FileSystemLike {
+  readonly sameHostFs?: boolean;
   resolve(path: string, options?: { signal?: AbortSignal }): Promise<unknown>;
   stat(target: unknown, signal?: AbortSignal): Promise<{ readonly type: string } | undefined>;
   processPath(target: unknown): string;
+  processPathFromHostPath?(hostPath: string): string | undefined;
+}
+
+interface RustExecServiceLike {
+  readonly client?: {
+    readonly isLocalAutoSpawn?: boolean;
+  };
+  call<T = unknown>(
+    op: string,
+    params?: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<T>;
+}
+
+function isRemoteExecFs(fs: FileSystemLike, rustExec: RustExecServiceLike): boolean {
+  if (rustExec.client?.isLocalAutoSpawn === false) return true;
+  if (fs.sameHostFs === false) return true;
+  if (
+    typeof fs.processPathFromHostPath === "function" &&
+    fs.processPathFromHostPath("/__dsh_host_probe__") === undefined
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function resolveExecAgentForWorkspaceSearch(
+  ctx: Context,
+  fs: FileSystemLike,
+  preferExecAgent?: boolean,
+): RustExecServiceLike | undefined {
+  const rustExec = ctx.get("rustExec" as never) as RustExecServiceLike | undefined;
+  if (rustExec === undefined || typeof rustExec.call !== "function") return undefined;
+  if (preferExecAgent === true || !isNativeLoaded() || isRemoteExecFs(fs, rustExec)) {
+    return rustExec;
+  }
+  return undefined;
+}
+
+function readExecErrorCode(err: unknown): string | undefined {
+  if (typeof err !== "object" || err === null) return undefined;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
 }
 
 function isWorkspaceFilesDisabledByEnv(): boolean {
@@ -90,6 +137,83 @@ function isWorkspaceFilesDisabledByEnv(): boolean {
 
 function workspaceSearchFailedError(message: string): RemoteError {
   return new RemoteError("workspace-file/search-failed" as never, message, {} as never);
+}
+
+/**
+ * Execute one workspace file search over `dsh-exec-agent` (`search.workspaceFiles` RPC)
+ * with exact timeout, cancellation, shallow-first sorting, and `RemoteError` parity.
+ */
+export async function executeExecWorkspaceSearch(
+  rustExec: RustExecServiceLike,
+  cwd: string,
+  request: WorkspaceFileSearchRequestLike,
+  limits: {
+    readonly maxResults: number;
+    readonly maxEntries: number;
+    readonly timeoutMs: number;
+    readonly threads?: number;
+  },
+  signal: AbortSignal,
+): Promise<WorkspaceFileSearchResultLike | undefined> {
+  const query = request.query.trim();
+  if (query.length === 0) {
+    throw new RemoteError("gateway/bad-request", "query must not be blank", {});
+  }
+  signal.throwIfAborted();
+
+  const timeout = new AbortController();
+  const timer = setTimeout(() => {
+    timeout.abort(
+      workspaceSearchFailedError(
+        "Workspace file search timed out; narrow the workspace or increase search.timeoutMs",
+      ),
+    );
+  }, limits.timeoutMs);
+  const combined = AbortSignal.any([signal, timeout.signal]);
+
+  try {
+    const res = await rustExec.call<NativeWorkspaceSearchResult>(
+      "search.workspaceFiles",
+      {
+        cwd,
+        query,
+        excludedPaths: [...request.excludedPaths],
+        includeHidden: request.includeHidden,
+        respectGitignore: request.respectGitignore,
+        maxResults: limits.maxResults,
+        maxEntries: limits.maxEntries,
+        ...(limits.threads !== undefined ? { threads: limits.threads } : {}),
+      },
+      combined,
+    );
+
+    signal.throwIfAborted();
+    timeout.signal.throwIfAborted();
+
+    if (res.status === "aborted") {
+      combined.throwIfAborted();
+      throw workspaceSearchFailedError(res.errorMessage ?? "Workspace file search aborted");
+    }
+    if (res.status === "failed") {
+      throw workspaceSearchFailedError(res.errorMessage ?? "Workspace file search failed");
+    }
+
+    return {
+      matches: res.matches.map((m) => ({ path: m.path, type: m.kind })),
+      truncated: res.truncated,
+      incomplete: res.incomplete,
+    };
+  } catch (err) {
+    signal.throwIfAborted();
+    timeout.signal.throwIfAborted();
+    if (err instanceof RemoteError) throw err;
+    if (readExecErrorCode(err) === "PROTOCOL_ERROR") return undefined;
+    throw workspaceSearchFailedError(
+      err instanceof Error ? err.message : "Workspace file search failed",
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -214,7 +338,10 @@ export function apply(ctx: Context, config: WorkspaceFilesOptimizeConfig = {}): 
         request: WorkspaceFileSearchRequestLike,
         signal: AbortSignal,
       ): Promise<WorkspaceFileSearchResultLike> {
-        if (!isNativeLoaded()) return origSearch(workspaceFileScope, request, signal);
+        const rustExec = resolveExecAgentForWorkspaceSearch(branch, fs, config.preferExecAgent);
+        if (rustExec === undefined && !isNativeLoaded()) {
+          return origSearch(workspaceFileScope, request, signal);
+        }
         const query = request.query.trim();
         if (query.length === 0) return origSearch(workspaceFileScope, request, signal);
         signal.throwIfAborted();
@@ -227,7 +354,10 @@ export function apply(ctx: Context, config: WorkspaceFilesOptimizeConfig = {}): 
         }
 
         const cwd = fs.processPath(root);
-        const fast = await executeNativeWorkspaceSearch(cwd, request, resolveLimits(), signal);
+        const fast =
+          rustExec !== undefined
+            ? await executeExecWorkspaceSearch(rustExec, cwd, request, resolveLimits(), signal)
+            : await executeNativeWorkspaceSearch(cwd, request, resolveLimits(), signal);
         return fast ?? origSearch(workspaceFileScope, request, signal);
       },
     );

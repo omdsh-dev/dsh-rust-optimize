@@ -106,3 +106,21 @@ export {
   type RemoteFsConfig,
 } from "./exec-fs.ts";
 export { default as RemoteRustSubprocessRuntime } from "./exec-subprocess.ts";
+export {
+  Config as WorkspaceChangesConfig,
+  apply as applyWorkspaceChanges,
+  name as workspaceChangesPluginName,
+} from "./workspace-changes.ts";
+export {
+  RustAttachmentStore,
+  default as AttachmentImageStore,
+  type Config as AttachmentImageConfig,
+} from "./attachment-image.ts";
+export {
+  Config as SqlitePersistenceConfig,
+  default as RustSqlitePersistence,
+  encodeSqliteRowWithRust,
+  encodeSqliteRowsBatchWithRust,
+  installFastJsonlPersistBatch,
+  type RustSqlitePersistenceConfig,
+} from "./persistence-sqlite.ts";

@@ -1,6 +1,6 @@
 <div align="center">
   <h1>dsh-rust-optimize</h1>
-  <p><b>Cut DeepSeek Harness (DSH) memory by up to 68%, accelerate search &amp; workspace hot paths with an in-process Rust N-API v5 engine, and scale RL rollouts to 2.3 MB/container with a zero-skew Rust execution plane.</b></p>
+  <p><b>Cut DeepSeek Harness (DSH) memory by up to 68%, accelerate search, git snapshots, image attachments &amp; persistence hot paths with an in-process Rust N-API v6 engine, and scale RL rollouts to 2.3 MB/container with a zero-skew Rust execution plane.</b></p>
 
   <p>
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml/badge.svg" /></a>
@@ -8,7 +8,7 @@
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/releases"><img alt="Release" src="https://img.shields.io/github/v/release/omdsh-dev/dsh-rust-optimize" /></a>
     <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" /></a>
     <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22-339933.svg" />
-    <img alt="Rust N-API" src="https://img.shields.io/badge/Rust-N--API%20v5-dea584.svg" />
+    <img alt="Rust N-API" src="https://img.shields.io/badge/Rust-N--API%20v6-dea584.svg" />
     <img alt="Platforms" src="https://img.shields.io/badge/prebuilt-linux%20%7C%20macOS%20%7C%20win-blue.svg" />
   </p>
 
@@ -87,19 +87,22 @@ Measured on Linux x64, Node.js 24 LTS, release binary (`842 KB`, bounded `<= 7` 
 
 ## What It Accelerates
 
-**8 auto-activated in-process N-API v5 plugins** (`cordis.patch.yml`) + **3 opt-in out-of-process Rust execution plane plugins** (`exec.cordis.patch.yml`):
+**10 auto-activated in-process N-API v6 plugins** (`cordis.patch.yml`) + **opt-in `persistence-sqlite`** + **3 out-of-process Rust execution plane plugins** (`exec.cordis.patch.yml`, now with built-in 0-fork `search.*` RPCs):
 
 | Bottleneck in Stock DSH | Plugin Export | How Rust Solves It |
 | --- | --- | --- |
 | **Slow boot & 1+ GB startup heap** from eager `loadAll()` across thousands of checkpoint files | `dsh-rust-optimize/projcache` | Lazy `O(1)` reads over Zstd-compressed SQLite + 32 MiB off-heap Rust LRU + 64-entry V8 hot LRU |
-| **Sidebar stalls & 11k-row V8 `Map`s** during session listing refreshes | `dsh-rust-optimize/persistence` | Parallel Rayon corpus diffing + Rust `NativeSessionIndexStore` + periodic Linux `malloc_trim(0)` |
+| **Sidebar stalls, 11k-row V8 `Map`s & per-append libuv Zstd overhead** | `dsh-rust-optimize/persistence` | Parallel Rayon corpus diffing + Rust `NativeSessionIndexStore` + reusable thread-local Rust Zstd `CCtx` atomic appends + periodic Linux `malloc_trim(0)` |
+| **Main-thread synchronous `zstdCompressSync` on DSH 0.3.0 SQLite persistence** *(opt-in)* | `dsh-rust-optimize/persistence-sqlite` | Wraps `@deepseek-ai/dsh-session-persistence-sqlite` with batch thread-local Rust Zstd row encoding + periodic allocator trim |
 | **UI freezes on global search** and repeated cold-log decompression | `dsh-rust-optimize/query` | Off-event-loop bundled `rusqlite` FTS5 (`unicode61`, schema v8) + bounded off-heap Zstd `NativeColdCache` |
 | **Hangs when opening 200-turn cold sessions** from whole-log decode | `dsh-rust-optimize/history` | Streaming reverse Zstd window paging + shared Rust `zstd_frames` store + cold metadata RPC fast paths |
-| **`glob` / `grep` subprocess spawns, 20 MiB stdout pipes & NDJSON `JSON.parse`** | `dsh-rust-optimize/search-tools` | In-process ripgrep crates (`ignore` + `grep-regex` + `grep-searcher`) via global `tools/execute` (covers Host, Preset, Direct & PTC; remote `execHost` passes through) |
+| **`glob` / `grep` subprocess spawns, 20 MiB stdout pipes & NDJSON `JSON.parse`** | `dsh-rust-optimize/search-tools` | In-process ripgrep crates (`ignore` + `grep-regex` + `grep-searcher`) via global `tools/execute`; automatically routes over 1 RPC to `dsh-exec-agent` when running against a remote execution plane |
 | **Blocking `fs.writeSync` & `Buffer.concat` on large `bash` stdout floods** | `dsh-rust-optimize/subprocess` | Non-intrusive `ctx.subprocess.spawn` wrapper with off-heap fixed ring buffer + coalesced background async spill writer |
-| **Single-threaded JS BFS & 50k-path sorting on every `@file` keystroke** | `dsh-rust-optimize/file-reference` | Off-heap level-parallel Rayon BFS + pre-lowercased index + exact 1:1 upstream scoring & UTF-16 tie-break |
-| **Double `rg --files` spawns & repeated ancestor scans in `workspaceFiles.search`** | `dsh-rust-optimize/workspace-files` | In-process `ignore` walk + deduplicated ancestor inference + deterministic shallow-first top-K sort |
-| **~200 MB Node RSS per RL sandbox container & train–serve skew risk** *(opt-in)* | `dsh-rust-optimize/exec-client` + `/exec-fs` + `/exec-subprocess` | Replaces `ctx.fs` & `ctx.subprocess` (including real Linux PTY `spawnTerminal`) over Unix socket / TCP+Token to an **842 KB / 2.3 MB RSS** Rust `dsh-exec-agent` while keeping official DSH `agent-loop`, prompts, and tools unmodified |
+| **Single-threaded JS BFS & 50k-path sorting on every `@file` keystroke** | `dsh-rust-optimize/file-reference` | Off-heap level-parallel Rayon BFS + pre-lowercased index + exact 1:1 upstream scoring & UTF-16 tie-break (plus `exec-agent` RPC routing for remote containers) |
+| **Double `rg --files` spawns & repeated ancestor scans in `workspaceFiles.search`** | `dsh-rust-optimize/workspace-files` | In-process `ignore` walk + deduplicated ancestor inference + deterministic shallow-first top-K sort (plus `exec-agent` RPC routing for remote containers) |
+| **3–4 `git` subprocess spawns & `.git/index` copies on every turn** | `dsh-rust-optimize/workspace-changes` | Pure-Rust zero-fork Git worktree snapshots (`gix-index` + `gix-odb` + `ignore`) + Myers unified diff (`similar`) + SHA-1 capture fallback for non-git dirs |
+| **30–80 MB resident `libvips` / `sharp` memory & glibc arena fragmentation** | `dsh-rust-optimize/attachment-image` | Drop-in `AttachmentStore` using pure Rust (`image` + SIMD `fast_image_resize` + static `webp`), eliminating `sharp` and `libvips-cpp.so` from Node.js memory completely |
+| **~200 MB Node RSS per RL sandbox container & train–serve skew risk** *(opt-in)* | `dsh-rust-optimize/exec-client` + `/exec-fs` + `/exec-subprocess` | Replaces `ctx.fs` & `ctx.subprocess` (including real Linux PTY `spawnTerminal` and built-in 0-fork `search.*` RPCs) over Unix socket / TCP+Token to a **2.7 MB binary / 2.3–4.5 MB RSS** Rust `dsh-exec-agent` while keeping official DSH `agent-loop`, prompts, and tools unmodified |
 
 ---
 

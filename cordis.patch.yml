@@ -77,3 +77,17 @@
 - insert:
     - id: workspace-files-rust
       name: "dsh-rust-optimize/workspace-files"
+
+# 9. Zero-fork Rust workspace-changes (replaces per-turn git rev-parse / add / write-tree / diff-tree)
+- id: workspace-changes
+  disabled: true
+- insert:
+    - id: workspace-changes-rust
+      name: "dsh-rust-optimize/workspace-changes"
+
+# 10. Rust attachment-image store (eliminates sharp + libvips-cpp.so ~30-80 MB RSS footprint)
+- id: attachment-local
+  disabled: true
+- insert:
+    - id: attachment-image-rust
+      name: "dsh-rust-optimize/attachment-image"

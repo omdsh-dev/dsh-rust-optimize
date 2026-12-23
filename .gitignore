@@ -2,6 +2,7 @@ node_modules/
 lib/
 native/target/
 exec-agent/target/
+crates/*/target/
 bin/
 *.node
 *.log

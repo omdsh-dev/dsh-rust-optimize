@@ -476,13 +476,96 @@ export interface NativeWorkspaceSearchResult {
   readonly errorMessage?: string | null;
 }
 
+export interface NativeEncodedSqliteRow {
+  readonly codec: number;
+  readonly text?: string | null;
+  readonly blob?: Buffer | null;
+}
+
+export interface NativeImageMeta {
+  readonly mediaType: string;
+  readonly width: number;
+  readonly height: number;
+  readonly orientation: number;
+  readonly animated: boolean;
+  readonly carriesMetadata: boolean;
+  readonly depth: string;
+  readonly space: string;
+  readonly hasAlpha: boolean;
+}
+
+export interface NativeEncodedImage {
+  readonly data: Buffer;
+  readonly mediaType: string;
+  readonly width: number;
+  readonly height: number;
+  readonly hasAlpha: boolean;
+}
+
+export interface NativeWorkspaceRepoInfo {
+  readonly root: string;
+  readonly gitDir: string;
+  readonly objectsDir: string;
+}
+
+export interface NativeCapturedFile {
+  readonly kind: "absent" | "oversized" | "file";
+  readonly sha1Path?: string | null;
+  readonly binary: boolean;
+  readonly size: number;
+}
+
+export interface NativeDiffHunk {
+  readonly oldStart: number;
+  readonly oldLines: number;
+  readonly newStart: number;
+  readonly newLines: number;
+  readonly lines: string[];
+}
+
+export interface NativeCompareTextResult {
+  readonly hunks: NativeDiffHunk[];
+  readonly added: number;
+  readonly deleted: number;
+  readonly coarse: boolean;
+}
+
+export interface NativeWorktreeChangedEntry {
+  readonly relPath: string;
+  readonly added: number;
+  readonly deleted: number;
+  readonly binary: boolean;
+  readonly oversized: boolean;
+  readonly beforeKind: "absent" | "git_blob" | "capture" | "oversized";
+  readonly beforeRef?: string | null;
+  readonly afterKind: "absent" | "git_blob" | "capture" | "oversized";
+  readonly afterRef?: string | null;
+}
+
+export interface NativeWorktreeDiffResult {
+  readonly entries: NativeWorktreeChangedEntry[];
+  readonly gitlinks: string[];
+  readonly beforeHash: string;
+  readonly afterHash: string;
+}
+
+export interface NativeWorktreeFileDiffResult {
+  readonly kind: "text" | "binary" | "oversized";
+  readonly beforeExists: boolean;
+  readonly afterExists: boolean;
+  readonly hunks: NativeDiffHunk[];
+  readonly added: number;
+  readonly deleted: number;
+  readonly coarse: boolean;
+}
+
 /**
  * Contract signature that the compiled Rust N-API addon must return from
  * `nativeContractSignature()`. Any mismatch causes the loader to reject the
  * binary before any native call and fall back cleanly to the pure-JS path.
  */
 export const EXPECTED_NATIVE_CONTRACT_SIGNATURE =
-  "dsh-rust-optimize-native:v5:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim|runtime-profile|search-tools|output-collector|file-reference|workspace-search";
+  "dsh-rust-optimize-native:v6:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim|runtime-profile|search-tools|output-collector|file-reference|workspace-search|zstd-write|image-ops|workspace-changes";
 
 interface NativeBinding {
   nativeContractSignature(): string;
@@ -517,6 +600,88 @@ interface NativeBinding {
     options: NativeWorkspaceSearchOptions,
     cancelToken?: NativeCancelTokenHandle | null,
   ): Promise<NativeWorkspaceSearchResult>;
+  nativeCompressZstdFrameSync(
+    bytes: Buffer,
+    level?: number | null,
+    checksum?: boolean | null,
+  ): Buffer;
+  nativeCompressZstdFrameAsync(
+    bytes: Buffer,
+    level?: number | null,
+    checksum?: boolean | null,
+  ): Promise<Buffer>;
+  nativeAppendZstdFrameAsync(
+    path: string,
+    utf8Bytes: Buffer,
+    level?: number | null,
+    checksum?: boolean | null,
+  ): Promise<number>;
+  nativeEncodeSqlitePayloadsSync(
+    jsonTexts: readonly string[],
+    minLength?: number | null,
+    level?: number | null,
+  ): NativeEncodedSqliteRow[];
+  nativeProbeImageAsync(data: Buffer): Promise<NativeImageMeta>;
+  nativeDetectImageAsync(
+    data: Buffer,
+    maxPixels?: number | null,
+    maxDimension?: number | null,
+  ): Promise<NativeImageMeta>;
+  nativeNormalizeImageAsync(
+    data: Buffer,
+    maxPixels: number,
+    maxDimension: number,
+    maxBytes: number,
+    qualities: readonly number[],
+  ): Promise<NativeEncodedImage>;
+  nativeEncodeRequestImageAsync(
+    data: Buffer,
+    targetWidth: number,
+    targetHeight: number,
+    maxImageBytes: number,
+    imageTargetBytes: number,
+    minShrinkFactor: number,
+    byteHeadroom: number,
+    qualities: readonly number[],
+    byWidth: boolean,
+  ): Promise<NativeEncodedImage>;
+  locateGitWorkspace(cwd: string): NativeWorkspaceRepoInfo | null;
+  captureFileSync(
+    path: string,
+    capturesDir: string,
+    maxFileBytes: number,
+  ): NativeCapturedFile | null;
+  compareTextSync(
+    before: string | null | undefined,
+    after: string | null | undefined,
+    timeoutMs: number,
+  ): NativeCompareTextResult;
+  snapshotWorktreeAsync(
+    root: string,
+    gitDir: string,
+    objectsDir: string,
+    capturesDir: string,
+    excludeRel: string | null | undefined,
+    maxFileBytes: number,
+  ): Promise<number>;
+  diffWorktreeSnapshotsAsync(
+    beforeId: number,
+    afterId: number,
+    objectsDir: string,
+    maxFileBytes: number,
+    diffTimeoutMs: number,
+  ): Promise<NativeWorktreeDiffResult>;
+  readWorktreeDiffAsync(
+    objectsDir: string,
+    beforeKind: string,
+    beforeRef: string | null | undefined,
+    afterKind: string,
+    afterRef: string | null | undefined,
+    maxFileBytes: number,
+    diffTimeoutMs: number,
+  ): Promise<NativeWorktreeFileDiffResult>;
+  checkIgnoredPathsSync(root: string, gitDir: string, relPaths: readonly string[]): string[];
+  releaseWorkspaceSnapshot(snapshotId: number): boolean;
   NativeCancelToken: new () => NativeCancelTokenHandle;
   NativeFileReferenceIndex: new (
     root: string,
@@ -566,6 +731,22 @@ export function isMatchingNativeBinding(candidate: unknown): candidate is Native
     typeof loaded.nativeGlobAsync === "function" &&
     typeof loaded.nativeGrepAsync === "function" &&
     typeof loaded.nativeWorkspaceSearchAsync === "function" &&
+    typeof loaded.nativeCompressZstdFrameSync === "function" &&
+    typeof loaded.nativeCompressZstdFrameAsync === "function" &&
+    typeof loaded.nativeAppendZstdFrameAsync === "function" &&
+    typeof loaded.nativeEncodeSqlitePayloadsSync === "function" &&
+    typeof loaded.nativeProbeImageAsync === "function" &&
+    typeof loaded.nativeDetectImageAsync === "function" &&
+    typeof loaded.nativeNormalizeImageAsync === "function" &&
+    typeof loaded.nativeEncodeRequestImageAsync === "function" &&
+    typeof loaded.locateGitWorkspace === "function" &&
+    typeof loaded.captureFileSync === "function" &&
+    typeof loaded.compareTextSync === "function" &&
+    typeof loaded.snapshotWorktreeAsync === "function" &&
+    typeof loaded.diffWorktreeSnapshotsAsync === "function" &&
+    typeof loaded.readWorktreeDiffAsync === "function" &&
+    typeof loaded.checkIgnoredPathsSync === "function" &&
+    typeof loaded.releaseWorkspaceSnapshot === "function" &&
     typeof loaded.NativeCancelToken === "function" &&
     typeof loaded.NativeFileReferenceIndex === "function" &&
     typeof loaded.NativeOutputCollector === "function" &&
@@ -880,4 +1061,219 @@ export async function nativeWorkspaceSearchAsync(
   const binding = loadBinding();
   if (binding === undefined) return undefined;
   return binding.nativeWorkspaceSearchAsync(options, cancelToken ?? null);
+}
+
+/** Compress bytes into a checksummed Zstandard frame synchronously using a thread-local CCtx. */
+export function nativeCompressZstdFrameSync(
+  bytes: Buffer,
+  level?: number,
+  checksum?: boolean,
+): Buffer | undefined {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeCompressZstdFrameSync(bytes, level ?? null, checksum ?? null);
+}
+
+/** Compress bytes into a checksummed Zstandard frame off the Node.js event loop. */
+export async function nativeCompressZstdFrameAsync(
+  bytes: Buffer,
+  level?: number,
+  checksum?: boolean,
+): Promise<Buffer | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeCompressZstdFrameAsync(bytes, level ?? null, checksum ?? null);
+}
+
+/** Compress and atomically append a Zstandard frame with rollback-on-error off the event loop. */
+export async function nativeAppendZstdFrameAsync(
+  path: string,
+  utf8Bytes: Buffer,
+  level?: number,
+  checksum?: boolean,
+): Promise<number | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeAppendZstdFrameAsync(path, utf8Bytes, level ?? null, checksum ?? null);
+}
+
+/** Batch-encode SQLite event payload strings with a thread-local Zstd compressor. */
+export function nativeEncodeSqlitePayloadsSync(
+  jsonTexts: readonly string[],
+  minLength?: number,
+  level?: number,
+): NativeEncodedSqliteRow[] | undefined {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeEncodeSqlitePayloadsSync(jsonTexts, minLength ?? null, level ?? null);
+}
+
+/** Header-only image container probe (PNG/JPEG/WebP/GIF + EXIF orientation/metadata). */
+export async function nativeProbeImageAsync(data: Buffer): Promise<NativeImageMeta | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeProbeImageAsync(data);
+}
+
+/** Full image admission decode + pixel/dimension validation without sharp/libvips. */
+export async function nativeDetectImageAsync(
+  data: Buffer,
+  maxPixels?: number,
+  maxDimension?: number,
+): Promise<NativeImageMeta | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeDetectImageAsync(data, maxPixels ?? null, maxDimension ?? null);
+}
+
+/** Normalize an image (EXIF orient, sRGB, Lanczos3 resize, WebP/JPEG ladder, strip metadata). */
+export async function nativeNormalizeImageAsync(
+  data: Buffer,
+  maxPixels: number,
+  maxDimension: number,
+  maxBytes: number,
+  qualities: readonly number[],
+): Promise<NativeEncodedImage | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeNormalizeImageAsync(data, maxPixels, maxDimension, maxBytes, qualities);
+}
+
+/** Resize and shrink-to-fit a stored image for a model request target without sharp/libvips. */
+export async function nativeEncodeRequestImageAsync(
+  data: Buffer,
+  targetWidth: number,
+  targetHeight: number,
+  maxImageBytes: number,
+  imageTargetBytes: number,
+  minShrinkFactor: number,
+  byteHeadroom: number,
+  qualities: readonly number[],
+  byWidth: boolean,
+): Promise<NativeEncodedImage | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.nativeEncodeRequestImageAsync(
+    data,
+    targetWidth,
+    targetHeight,
+    maxImageBytes,
+    imageTargetBytes,
+    minShrinkFactor,
+    byteHeadroom,
+    qualities,
+    byWidth,
+  );
+}
+
+/** Locate the enclosing Git repository/worktree root without spawning git. */
+export function nativeLocateGitWorkspace(
+  cwd: string,
+): NativeWorkspaceRepoInfo | null | undefined {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.locateGitWorkspace(cwd);
+}
+
+/** Capture a bounded content-addressed SHA-1 copy of a file with 8000-byte binary probe. */
+export function nativeCaptureFileSync(
+  path: string,
+  capturesDir: string,
+  maxFileBytes: number,
+): NativeCapturedFile | null | undefined {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.captureFileSync(path, capturesDir, maxFileBytes);
+}
+
+/** Compute Myers unified 3-context-line hunks with timeout coarse degradation. */
+export function nativeCompareTextSync(
+  before: string | null,
+  after: string | null,
+  timeoutMs: number,
+): NativeCompareTextResult | undefined {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.compareTextSync(before, after, timeoutMs);
+}
+
+/** Snapshot a Git worktree off-heap without copying `.git/index` or spawning `git`. */
+export async function nativeSnapshotWorktreeAsync(
+  root: string,
+  gitDir: string,
+  objectsDir: string,
+  capturesDir: string,
+  excludeRel: string | null | undefined,
+  maxFileBytes: number,
+): Promise<number | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.snapshotWorktreeAsync(
+    root,
+    gitDir,
+    objectsDir,
+    capturesDir,
+    excludeRel ?? null,
+    maxFileBytes,
+  );
+}
+
+/** Diff two off-heap Git worktree snapshots with O(1) unchanged-stat skip. */
+export async function nativeDiffWorktreeSnapshotsAsync(
+  beforeId: number,
+  afterId: number,
+  objectsDir: string,
+  maxFileBytes: number,
+  diffTimeoutMs: number,
+): Promise<NativeWorktreeDiffResult | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.diffWorktreeSnapshotsAsync(
+    beforeId,
+    afterId,
+    objectsDir,
+    maxFileBytes,
+    diffTimeoutMs,
+  );
+}
+
+/** Render on-demand unified diff hunks from captured blobs or Git ODB objects. */
+export async function nativeReadWorktreeDiffAsync(
+  objectsDir: string,
+  beforeKind: string,
+  beforeRef: string | null | undefined,
+  afterKind: string,
+  afterRef: string | null | undefined,
+  maxFileBytes: number,
+  diffTimeoutMs: number,
+): Promise<NativeWorktreeFileDiffResult | undefined> {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.readWorktreeDiffAsync(
+    objectsDir,
+    beforeKind,
+    beforeRef ?? null,
+    afterKind,
+    afterRef ?? null,
+    maxFileBytes,
+    diffTimeoutMs,
+  );
+}
+
+/** Check which repo-relative paths are ignored by `.gitignore` and untracked in `.git/index`. */
+export function nativeCheckIgnoredPathsSync(
+  root: string,
+  gitDir: string,
+  relPaths: readonly string[],
+): string[] | undefined {
+  const binding = loadBinding();
+  if (binding === undefined) return undefined;
+  return binding.checkIgnoredPathsSync(root, gitDir, relPaths);
+}
+
+/** Release an off-heap worktree snapshot held in Rust memory. */
+export function nativeReleaseWorkspaceSnapshot(snapshotId: number): boolean {
+  const binding = loadBinding();
+  if (binding === undefined) return false;
+  return binding.releaseWorkspaceSnapshot(snapshotId);
 }

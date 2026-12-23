@@ -1,6 +1,6 @@
 <div align="center">
   <h1>dsh-rust-optimize</h1>
-  <p><b>让 DeepSeek Harness (DSH) 稳态内存最高直降 68%、全面加速检索与工作区交互的进程内 Rust N-API v5 引擎，并内置 2.3 MB/容器、零训推漂移的 Rust 远程执行面（适用于高并发 RL Rollout 与隔离沙箱）。</b></p>
+  <p><b>让 DeepSeek Harness (DSH) 稳态内存最高直降 68%、全面加速检索、每轮 Git 快照、图片附件与持久化热写路径的进程内 Rust N-API v6 引擎，并内置 2.3 MB/容器、零训推漂移的 Rust 远程执行面（适用于高并发 RL Rollout 与隔离沙箱）。</b></p>
 
   <p>
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/omdsh-dev/dsh-rust-optimize/actions/workflows/ci.yml/badge.svg" /></a>
@@ -8,7 +8,7 @@
     <a href="https://github.com/omdsh-dev/dsh-rust-optimize/releases"><img alt="Release" src="https://img.shields.io/github/v/release/omdsh-dev/dsh-rust-optimize" /></a>
     <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" /></a>
     <img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22-339933.svg" />
-    <img alt="Rust N-API" src="https://img.shields.io/badge/Rust-N--API%20v5-dea584.svg" />
+    <img alt="Rust N-API" src="https://img.shields.io/badge/Rust-N--API%20v6-dea584.svg" />
     <img alt="Platforms" src="https://img.shields.io/badge/prebuilt-linux%20%7C%20macOS%20%7C%20win-blue.svg" />
   </p>
 
@@ -87,19 +87,22 @@ Linux x64，Node.js 24 LTS，release 静态代理（**842 KB** 二进制，严�
 
 ## 核心加速能力一览
 
-**8 个默认自动激活的进程内 N-API v5 插件**（`cordis.patch.yml`）+ **3 个按需启用的进程外 Rust 执行面插件**（`exec.cordis.patch.yml`）：
+**10 个默认自动激活的进程内 N-API v6 插件**（`cordis.patch.yml`）+ **按需启用的 `persistence-sqlite`** + **3 个进程外 Rust 执行面插件**（`exec.cordis.patch.yml`，现已内置 0-fork `search.*` RPC）：
 
 | 原版 DSH 痛点 | 插件导出 | Rust 加速方式 |
 | --- | --- | --- |
 | **启动慢、刚开机就吃 1 GB+ 内存**（`loadAll()` 扫完所有投影缓存） | `dsh-rust-optimize/projcache` | `O(1)` 按需点查 + Zstd SQLite + 32 MiB 堆外 Rust LRU + 64 条 V8 热缓存 |
-| **万级会话侧边栏刷新卡顿、常驻万行 V8 `Map`** | `dsh-rust-optimize/persistence` | Rayon 并行目录比对 + Rust `NativeSessionIndexStore` + Linux 定时 `malloc_trim(0)` |
+| **万级会话侧边栏刷新卡顿、常驻万行 V8 `Map` 与写入期 Zstd 开销** | `dsh-rust-optimize/persistence` | Rayon 并行目录比对 + Rust `NativeSessionIndexStore` + 线程局部复用 Rust Zstd `CCtx` 原子追加 + Linux 定时 `malloc_trim(0)` |
+| **DSH 0.3.0 SQLite 持久化热写路径同步 `zstdCompressSync` 阻塞主线程** *（按需启用）* | `dsh-rust-optimize/persistence-sqlite` | 包装 `@deepseek-ai/dsh-session-persistence-sqlite`，用线程局部复用 Rust Zstd 批量编码事件行 + 定时释放 glibc 内存 |
 | **全局搜索卡死主线程、切冷会话反复解压大日志** | `dsh-rust-optimize/query` | 脱离事件循环的内置 `rusqlite` FTS5（`unicode61`，Schema v8）+ 堆外 Zstd `NativeColdCache` |
 | **点开几百轮超长旧会话假死**（整本从 0 解压） | `dsh-rust-optimize/history` | 反向窗口 Zstd 帧分页 + 共享 Rust `zstd_frames` 存储 + 冷会话元数据 RPC 快速路径 |
-| **`glob` / `grep` 反复起子进程、20 MB 管道与 NDJSON `JSON.parse`** | `dsh-rust-optimize/search-tools` | 进程内 ripgrep 官方 crate（`ignore` + `grep-regex` + `grep-searcher`），全局 `tools/execute` 拦截通吃 Host/Preset/Direct/PTC（远程 `execHost` 透传） |
+| **`glob` / `grep` 反复起子进程、20 MB 管道与 NDJSON `JSON.parse`** | `dsh-rust-optimize/search-tools` | 进程内 ripgrep 官方 crate（`ignore` + `grep-regex` + `grep-searcher`），全局 `tools/execute` 拦截通吃 Host/Preset/Direct/PTC；远程执行面下自动单次 RPC 路由至 `dsh-exec-agent` |
 | **`bash` 等子进程大输出刷屏同步 `fs.writeSync` 阻塞事件循环** | `dsh-rust-optimize/subprocess` | 无侵入包装 `ctx.subprocess.spawn`（保留 systemd-run/Job/PTY），堆外固定环形缓冲 + 后台聚合批量异步写 spill |
-| **敲 `@file` 单线程 JS 扫 5 万文件并全量排序** | `dsh-rust-optimize/file-reference` | 按层并行 Rayon BFS + 堆外预小写索引 + 1:1 复现上游精确打分与 UTF-16 tie-break |
-| **`workspaceFiles.search` 超上限二次重启单线程 `rg` 与重复扫祖先目录** | `dsh-rust-optimize/workspace-files` | 进程内 `ignore` 遍历 + `HashSet` 祖先目录去重 + 确定性浅层优先 Top-K 排序 |
-| **高并发 RL 每容器吃 ~200 MB Node 内存、另写内核又有训推漂移风险** *（按需启用）* | `dsh-rust-optimize/exec-client` + `/exec-fs` + `/exec-subprocess` | 仅替换 `ctx.fs` 与 `ctx.subprocess`（含真 Linux PTY `spawnTerminal`），通过 Unix Socket / TCP+Token 接管 **842 KB / 2.3 MB RSS** 的 Rust `dsh-exec-agent`，上层官方 `agent-loop`、提示词与工具原封不动零漂移 |
+| **敲 `@file` 单线程 JS 扫 5 万文件并全量排序** | `dsh-rust-optimize/file-reference` | 按层并行 Rayon BFS + 堆外预小写索引 + 1:1 复现上游精确打分与 UTF-16 tie-break（远程容器自动路由至 `exec-agent`） |
+| **`workspaceFiles.search` 超上限二次重启单线程 `rg` 与重复扫祖先目录** | `dsh-rust-optimize/workspace-files` | 进程内 `ignore` 遍历 + `HashSet` 祖先目录去重 + 确定性浅层优先 Top-K 排序（远程容器自动路由至 `exec-agent`） |
+| **每轮对话反复 spawn 3~4 次 `git` 并拷贝 `.git/index`** | `dsh-rust-optimize/workspace-changes` | 纯 Rust 零 fork Git 工作区快照（`gix-index` + `gix-odb` + `ignore`）+ Myers 统一 Diff（`similar`）+ 非 Git 目录 SHA-1 捕获 |
+| **`sharp` + `libvips-cpp.so` 常驻吃 30~80 MB 内存与 glibc 碎片** | `dsh-rust-optimize/attachment-image` | 纯 Rust + 静态 `libwebp` + SIMD `fast_image_resize` 替代 `attachment-local`，彻底将 `sharp`/`libvips` 移出 Node.js 进程内存 |
+| **高并发 RL 每容器吃 ~200 MB Node 内存、另写内核又有训推漂移风险** *（按需启用）* | `dsh-rust-optimize/exec-client` + `/exec-fs` + `/exec-subprocess` | 仅替换 `ctx.fs` 与 `ctx.subprocess`（含真 Linux PTY `spawnTerminal` 与 0-fork `search.*` RPC），经 Unix Socket / TCP+Token 接管 **2.7 MB 二进制 / 2.3–4.5 MB RSS** 的 Rust `dsh-exec-agent`，上层官方 `agent-loop`、提示词与工具原封不动零漂移 |
 
 ---
 

@@ -1,7 +1,7 @@
 {
   "name": "dsh-rust-optimize",
-  "version": "0.4.0",
-  "description": "High-performance Rust N-API acceleration engine and drop-in DSH optimization plugins (projcache, persistence, query, history, search-tools, subprocess, file-reference, workspace-files) for DeepSeek Harness (DSH)",
+  "version": "0.5.0",
+  "description": "High-performance Rust N-API acceleration engine, out-of-process exec agent, and drop-in DSH optimization plugins (projcache, persistence, persistence-sqlite, query, history, search-tools, subprocess, file-reference, workspace-files, workspace-changes, attachment-image, exec-*) for DeepSeek Harness (DSH)",
   "license": "Apache-2.0",
   "publishConfig": {
     "access": "public"
@@ -49,6 +49,18 @@
     "./workspace-files": {
       "types": "./lib/workspace-files.d.ts",
       "default": "./lib/workspace-files.js"
+    },
+    "./workspace-changes": {
+      "types": "./lib/workspace-changes.d.ts",
+      "default": "./lib/workspace-changes.js"
+    },
+    "./attachment-image": {
+      "types": "./lib/attachment-image.d.ts",
+      "default": "./lib/attachment-image.js"
+    },
+    "./persistence-sqlite": {
+      "types": "./lib/persistence-sqlite.d.ts",
+      "default": "./lib/persistence-sqlite.js"
     },
     "./exec-client": {
       "types": "./lib/exec-client.d.ts",
@@ -103,14 +115,19 @@
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.2.0",
     "@deepseek-ai/dsh-api-session-controller": ">=0.3.0-rc.1 <=0.3.0",
+    "@deepseek-ai/dsh-attachment": ">=0.3.0-rc.1 <=0.3.0",
+    "@deepseek-ai/dsh-brand": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-error": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-fs": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-fs-patch": ">=0.3.0-rc.1 <=0.3.0",
+    "@deepseek-ai/dsh-home-paths": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-sandbox": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-session": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-session-data": ">=0.3.0-rc.1 <=0.3.0",
+    "@deepseek-ai/dsh-session-format-catalog": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-session-persistence": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-session-persistence-jsonl": ">=0.3.0-rc.1 <=0.3.0",
+    "@deepseek-ai/dsh-session-persistence-sqlite": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-session-projection": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-session-projection-cache": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-session-query": ">=0.3.0-rc.1 <=0.3.0",
@@ -119,20 +136,34 @@
     "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-util-file-operations": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/dsh-workspace": ">=0.3.0-rc.1 <=0.3.0",
+    "@deepseek-ai/dsh-workspace-changes": ">=0.3.0-rc.1 <=0.3.0",
     "@deepseek-ai/schemastery": "^3.20.0",
     "zod": "^4.6.6"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-attachment": { "optional": true },
+    "@deepseek-ai/dsh-brand": { "optional": true },
+    "@deepseek-ai/dsh-home-paths": { "optional": true },
+    "@deepseek-ai/dsh-session-format-catalog": { "optional": true },
+    "@deepseek-ai/dsh-session-persistence-sqlite": { "optional": true },
+    "@deepseek-ai/dsh-workspace-changes": { "optional": true }
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.1",
     "@deepseek-ai/dsh-api-session-controller": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-brand": "0.3.0-rc.4",
     "@deepseek-ai/dsh-error": "0.3.0-rc.4",
     "@deepseek-ai/dsh-fs": "0.3.0-rc.4",
     "@deepseek-ai/dsh-fs-patch": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.4",
     "@deepseek-ai/dsh-sandbox": "0.3.0-rc.4",
     "@deepseek-ai/dsh-session": "0.3.0-rc.4",
     "@deepseek-ai/dsh-session-data": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-session-format-catalog": "0.3.0-rc.4",
     "@deepseek-ai/dsh-session-persistence": "0.3.0-rc.4",
     "@deepseek-ai/dsh-session-persistence-jsonl": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-session-persistence-sqlite": "0.3.0-rc.4",
     "@deepseek-ai/dsh-session-projection": "0.3.0-rc.4",
     "@deepseek-ai/dsh-session-projection-cache": "0.3.0-rc.4",
     "@deepseek-ai/dsh-session-query": "0.3.0-rc.4",
@@ -141,6 +172,7 @@
     "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.4",
     "@deepseek-ai/dsh-util-file-operations": "0.3.0-rc.4",
     "@deepseek-ai/dsh-workspace": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-workspace-changes": "0.3.0-rc.4",
     "@deepseek-ai/schemastery": "^3.20.0",
     "@types/node": "^22.10.0",
     "tsdown": "^0.22.0",

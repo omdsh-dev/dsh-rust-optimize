@@ -2,6 +2,7 @@ mod fs;
 mod proc;
 mod protocol;
 mod pty;
+mod search;
 
 use crate::fs::handle_fs_op;
 use crate::proc::ProcessManager;
@@ -9,6 +10,7 @@ use crate::protocol::{
     ct_eq, read_frame, write_frame, ResponseGate, WireError, WireMessage, WireRequest,
 };
 use crate::pty::PtyManager;
+use crate::search::SearchManager;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -65,12 +67,18 @@ fn parse_args() -> Result<CliArgs, String> {
 }
 
 fn main() {
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(4)
         .enable_all()
         .build()
-        .expect("failed to build tokio runtime");
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("dsh-exec-agent: failed to build tokio runtime: {e}");
+            std::process::exit(1);
+        }
+    };
     rt.block_on(async_main());
 }
 
@@ -116,10 +124,7 @@ async fn async_main() {
                     std::process::exit(1);
                 }
             };
-            let bound = listener
-                .local_addr()
-                .map(|a| a.to_string())
-                .unwrap_or(addr);
+            let bound = listener.local_addr().map(|a| a.to_string()).unwrap_or(addr);
             println!("READY tcp://{bound}");
 
             tokio::select! {
@@ -184,11 +189,8 @@ async fn accept_tcp_loop(listener: TcpListener, expected_token: Arc<Option<Strin
     }
 }
 
-async fn serve_connection<R, W>(
-    mut reader: R,
-    mut writer: W,
-    expected_token: Arc<Option<String>>,
-) where
+async fn serve_connection<R, W>(mut reader: R, mut writer: W, expected_token: Arc<Option<String>>)
+where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
@@ -203,6 +205,7 @@ async fn serve_connection<R, W>(
 
     let proc_mgr = Arc::new(ProcessManager::new());
     let pty_mgr = Arc::new(PtyManager::new());
+    let search_mgr = Arc::new(SearchManager::new());
     let mut authed = expected_token.is_none();
 
     while let Ok(Some(raw)) = read_frame(&mut reader).await {
@@ -213,7 +216,10 @@ async fn serve_connection<R, W>(
                     id: 0,
                     ok: false,
                     result: None,
-                    error: Some(WireError::new("PROTOCOL_ERROR", format!("invalid json: {e}"))),
+                    error: Some(WireError::new(
+                        "PROTOCOL_ERROR",
+                        format!("invalid json: {e}"),
+                    )),
                 });
                 continue;
             }
@@ -260,7 +266,10 @@ async fn serve_connection<R, W>(
                 id: req.id,
                 ok: false,
                 result: None,
-                error: Some(WireError::new("UNAUTHORIZED", "authenticate with hello first")),
+                error: Some(WireError::new(
+                    "UNAUTHORIZED",
+                    "authenticate with hello first",
+                )),
             });
             break;
         }
@@ -268,12 +277,17 @@ async fn serve_connection<R, W>(
         let tx_clone = tx.clone();
         let proc_clone = proc_mgr.clone();
         let pty_clone = pty_mgr.clone();
+        let search_clone = search_mgr.clone();
         tokio::spawn(async move {
             let (response_gate, response_waiter) = ResponseGate::new();
             let outcome = if req.op.starts_with("fs.") {
                 tokio::task::spawn_blocking(move || handle_fs_op(&req.op, req.params))
                     .await
                     .unwrap_or_else(|e| Err(WireError::new("FS_IO_ERROR", e.to_string())))
+            } else if req.op.starts_with("search.") {
+                tokio::task::spawn_blocking(move || search_clone.handle_op(&req.op, req.params))
+                    .await
+                    .unwrap_or_else(|e| Err(WireError::new("SEARCH_FAILED", e.to_string())))
             } else if req.op.starts_with("proc.") {
                 proc_clone
                     .handle_op(&req.op, req.params, tx_clone.clone(), response_waiter)

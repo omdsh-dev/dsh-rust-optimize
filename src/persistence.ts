@@ -36,6 +36,7 @@ import {
   type NativeIndexUpsert,
   type NativeSessionIndexStoreHandle,
 } from "./native.ts";
+import { installFastJsonlPersistBatch } from "./persistence-sqlite.ts";
 import {
   SKIPPED_ARTIFACT_SIZE,
   catalogRows,
@@ -107,6 +108,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       const inner = isolated.get("sessionPersistence") as JsonlSessionPersistence | undefined;
       if (inner === undefined)
         throw new Error("session-optimize: upstream JSONL backend did not register");
+      installFastJsonlPersistBatch(inner, { compression: config.compression });
       return inner;
     });
     // Disposed after this wrapper (effects unwind last-in-first-out), so handles

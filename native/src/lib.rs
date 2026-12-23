@@ -22,19 +22,26 @@ use serde::Deserialize;
 
 mod cold_cache;
 mod file_reference;
+mod image_ops;
 mod output_collector;
 mod projcache;
 mod search;
 mod search_tools;
 mod session_index;
 mod window;
+mod workspace_changes;
 mod workspace_search;
+mod zstd_write;
 
 pub use cold_cache::{
     read_zstd_jsonl_array_async, CachedJsonlResult, ColdCacheStats, JsonlArrayResult,
     NativeColdCache,
 };
 pub use file_reference::{NativeFileReferenceCandidate, NativeFileReferenceIndex};
+pub use image_ops::{
+    native_detect_image_async, native_encode_request_image_async, native_normalize_image_async,
+    native_probe_image_async, NativeEncodedImage, NativeImageMeta,
+};
 pub use output_collector::{
     NativeCollectorFinalizeResult, NativeCollectorReadResult, NativeCollectorSnapshot,
     NativeOutputCollector,
@@ -55,9 +62,20 @@ pub use session_index::{
     NativeSessionIndexStore,
 };
 pub use window::{read_window_frames_async, WindowReadOptions, WindowReadResult};
+pub use workspace_changes::{
+    capture_file_sync, check_ignored_paths_sync, compare_text_sync, diff_worktree_snapshots_async,
+    locate_git_workspace, read_worktree_diff_async, release_workspace_snapshot,
+    snapshot_worktree_async, NativeCapturedFile, NativeCompareTextResult, NativeDiffHunk,
+    NativeWorkspaceRepoInfo, NativeWorktreeChangedEntry, NativeWorktreeDiffResult,
+    NativeWorktreeFileDiffResult,
+};
 pub use workspace_search::{
     native_workspace_search_async, NativeWorkspaceSearchMatch, NativeWorkspaceSearchOptions,
     NativeWorkspaceSearchResult,
+};
+pub use zstd_write::{
+    native_append_zstd_frame_async, native_compress_zstd_frame_async,
+    native_compress_zstd_frame_sync, native_encode_sqlite_payloads_sync, NativeEncodedSqliteRow,
 };
 
 const ZSTD_MAGIC: u32 = 0xFD2F_B528;
@@ -95,7 +113,7 @@ where
 /// native call. Bump whenever any N-API input/output struct or method changes
 /// so stale `.node` binaries fall back cleanly to the pure-TS implementation.
 pub const NATIVE_CONTRACT_SIGNATURE: &str =
-    "dsh-rust-optimize-native:v5:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim|runtime-profile|search-tools|output-collector|file-reference|workspace-search";
+    "dsh-rust-optimize-native:v6:corpus|frames|window|cold-cache|search|projcache|session-index|frame-store|trim|runtime-profile|search-tools|output-collector|file-reference|workspace-search|zstd-write|image-ops|workspace-changes";
 
 /// Return the compiled addon's N-API contract signature.
 #[napi]

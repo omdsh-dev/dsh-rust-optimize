@@ -60,6 +60,8 @@ export interface FileReferenceOptimizeConfig {
   readonly maxEntries?: number;
   /** Directory basenames never traversed or offered. */
   readonly excludedDirectories?: readonly string[];
+  /** Route through `ctx.rustExec` (`dsh-exec-agent`) even when local N-API is loaded. */
+  readonly preferExecAgent?: boolean;
 }
 
 export const name = "file-reference-rust";
@@ -79,6 +81,54 @@ interface FileReferenceServiceLike {
     readonly maxEntries?: number;
     readonly excludedDirectories?: readonly string[];
   };
+}
+
+interface RustExecServiceLike {
+  readonly client?: {
+    readonly isLocalAutoSpawn?: boolean;
+  };
+  call<T = unknown>(
+    op: string,
+    params?: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<T>;
+}
+
+interface FsHostProbeLike {
+  readonly sameHostFs?: boolean;
+  processPathFromHostPath?(hostPath: string): string | undefined;
+}
+
+function isRemoteExecFs(ctx: Context, rustExec: RustExecServiceLike): boolean {
+  if (rustExec.client?.isLocalAutoSpawn === false) return true;
+  const fs = ctx.get("fs" as never) as FsHostProbeLike | undefined;
+  if (fs === undefined) return false;
+  if (fs.sameHostFs === false) return true;
+  if (
+    typeof fs.processPathFromHostPath === "function" &&
+    fs.processPathFromHostPath("/__dsh_host_probe__") === undefined
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function resolveExecAgentForFileReference(
+  ctx: Context,
+  preferExecAgent?: boolean,
+): RustExecServiceLike | undefined {
+  const rustExec = ctx.get("rustExec" as never) as RustExecServiceLike | undefined;
+  if (rustExec === undefined || typeof rustExec.call !== "function") return undefined;
+  if (preferExecAgent === true || !isNativeLoaded() || isRemoteExecFs(ctx, rustExec)) {
+    return rustExec;
+  }
+  return undefined;
+}
+
+function readExecErrorCode(err: unknown): string | undefined {
+  if (typeof err !== "object" || err === null) return undefined;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
 }
 
 function isFileReferenceDisabledByEnv(): boolean {
@@ -212,6 +262,62 @@ export class NativeWorkspaceFileSearch {
 }
 
 /**
+ * `dsh-exec-agent`-backed equivalent of `WorkspaceFileSearch` using the daemon's
+ * per-connection cached BFS index (`search.fileReference` RPC).
+ */
+export class ExecWorkspaceFileSearch {
+  private dirty = false;
+  private disposed = false;
+
+  constructor(
+    private readonly rustExec: RustExecServiceLike,
+    readonly root: string,
+    private readonly maxResults: number,
+    private readonly maxEntries: number,
+    private readonly excludedDirectories: readonly string[],
+  ) {}
+
+  async list(rawQuery: string, signal: AbortSignal): Promise<FileReferenceCandidate[]> {
+    signal.throwIfAborted();
+    if (this.disposed) return [];
+    const invalidate = this.dirty;
+    if (invalidate) this.dirty = false;
+    try {
+      const res = await this.rustExec.call<{
+        readonly candidates: ReadonlyArray<{
+          readonly path: string;
+          readonly kind: "file" | "directory";
+        }>;
+      }>(
+        "search.fileReference",
+        {
+          cwd: this.root,
+          query: rawQuery,
+          maxResults: this.maxResults,
+          maxEntries: this.maxEntries,
+          excludedDirectories: [...this.excludedDirectories],
+          ...(invalidate ? { invalidate: true } : {}),
+        },
+        signal,
+      );
+      if (this.disposed) return [];
+      return res.candidates.map((r) => ({ path: r.path, kind: r.kind }));
+    } catch (err) {
+      if (invalidate) this.dirty = true;
+      throw err;
+    }
+  }
+
+  invalidate(): void {
+    this.dirty = true;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+  }
+}
+
+/**
  * Mount non-intrusive Rust acceleration on `ctx.fileReferences` when present.
  */
 export function apply(ctx: Context, config: FileReferenceOptimizeConfig = {}): void {
@@ -237,7 +343,15 @@ export function apply(ctx: Context, config: FileReferenceOptimizeConfig = {}): v
 
       const target = unwrapTarget(fileReferences);
       const origList = target.list.bind(fileReferences);
-      const searches = new Map<unknown, { cwd: string; search: NativeWorkspaceFileSearch }>();
+      const searches = new Map<
+        unknown,
+        {
+          cwd: string;
+          mode: "exec" | "native";
+          exec?: RustExecServiceLike;
+          search: NativeWorkspaceFileSearch | ExecWorkspaceFileSearch;
+        }
+      >();
 
       const resolveLimits = () => {
         const upstream = target.config;
@@ -261,24 +375,56 @@ export function apply(ctx: Context, config: FileReferenceOptimizeConfig = {}): v
           query: string,
           signal: AbortSignal,
         ): Promise<FileReferenceCandidate[]> {
-          if (!isNativeLoaded()) return origList(agent, query, signal);
+          const rustExec = resolveExecAgentForFileReference(branch, config.preferExecAgent);
+          if (rustExec === undefined && !isNativeLoaded()) {
+            return origList(agent, query, signal);
+          }
           const cwd = await workingDirectory.ensure(agent, signal);
+          const mode: "exec" | "native" = rustExec !== undefined ? "exec" : "native";
+          const execIdentity = rustExec !== undefined ? unwrapTarget(rustExec) : undefined;
           let cached = searches.get(agent);
-          if (cached === undefined || cached.cwd !== cwd) {
+          if (
+            cached === undefined ||
+            cached.cwd !== cwd ||
+            cached.mode !== mode ||
+            (mode === "exec" && cached.exec !== execIdentity)
+          ) {
             cached?.search.dispose();
             const limits = resolveLimits();
-            cached = {
-              cwd,
-              search: new NativeWorkspaceFileSearch(
-                cwd,
-                limits.maxResults,
-                limits.maxEntries,
-                limits.excludedDirectories,
-              ),
-            };
+            cached =
+              rustExec !== undefined
+                ? {
+                    cwd,
+                    mode: "exec",
+                    exec: execIdentity,
+                    search: new ExecWorkspaceFileSearch(
+                      rustExec,
+                      cwd,
+                      limits.maxResults,
+                      limits.maxEntries,
+                      limits.excludedDirectories,
+                    ),
+                  }
+                : {
+                    cwd,
+                    mode: "native",
+                    search: new NativeWorkspaceFileSearch(
+                      cwd,
+                      limits.maxResults,
+                      limits.maxEntries,
+                      limits.excludedDirectories,
+                    ),
+                  };
             searches.set(agent, cached);
           }
-          return cached.search.list(query, signal);
+          try {
+            return await cached.search.list(query, signal);
+          } catch (err) {
+            if (mode === "exec" && readExecErrorCode(err) === "PROTOCOL_ERROR") {
+              return origList(agent, query, signal);
+            }
+            throw err;
+          }
         },
       );
 

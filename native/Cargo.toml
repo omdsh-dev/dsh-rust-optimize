@@ -1,6 +1,6 @@
 [package]
 name = "dsh-rust-optimize-native"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Rust N-API v5 acceleration engine for DeepSeek Harness (parallel corpus scan, Zstd frames/windows, off-heap cold cache, FTS5 search, lazy Zstd SQLite projection cache, SQLite session index, in-process ripgrep glob/grep, off-heap subprocess output collector, parallel @file BFS/ranking, workspace file search, cgroup-aware runtime, glibc allocator trim)"
 license = "Apache-2.0"
@@ -9,15 +9,23 @@ license = "Apache-2.0"
 crate-type = ["cdylib"]
 
 [dependencies]
+fast_image_resize = "6"
+gix-hash = { version = "0.29", features = ["sha1"] }
+gix-index = "0.59"
+gix-odb = "0.88"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 napi = { version = "3", default-features = false, features = ["napi8", "async", "tokio_rt"] }
 napi-derive = "3"
 rayon = "1.11"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.10"
+similar = "3"
+webp = "0.3"
 zstd-safe = { version = "7", default-features = false, features = ["std"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]

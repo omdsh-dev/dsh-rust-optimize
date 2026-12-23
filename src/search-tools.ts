@@ -22,6 +22,8 @@ import {
   isNativeLoaded,
   nativeGlobAsync,
   nativeGrepAsync,
+  type NativeGlobResult,
+  type NativeGrepResult,
 } from "./native.ts";
 
 /** Default raw output budget matching `RAW_OUTPUT_MAX_BYTES` in `@deepseek-ai/dsh-tool-fs-search`. */
@@ -39,6 +41,8 @@ export interface SearchToolsConfig {
   readonly stderrMaxBytes?: number;
   /** Optional explicit search worker thread count override (`1..=16`). */
   readonly threads?: number;
+  /** Route through `ctx.rustExec` (`dsh-exec-agent`) even when local N-API is loaded. */
+  readonly preferExecAgent?: boolean;
 }
 
 export const name = "search-tools-rust";
@@ -63,6 +67,54 @@ interface ToolExecutionResultLike {
     readonly message: string;
     readonly info?: { readonly name: string; readonly code?: string };
   };
+}
+
+interface RustExecServiceLike {
+  readonly client?: {
+    readonly isLocalAutoSpawn?: boolean;
+  };
+  call<T = unknown>(
+    op: string,
+    params?: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<T>;
+}
+
+interface FsHostProbeLike {
+  readonly sameHostFs?: boolean;
+  processPathFromHostPath?(hostPath: string): string | undefined;
+}
+
+function isRemoteExecFs(ctx: Context, rustExec: RustExecServiceLike): boolean {
+  if (rustExec.client?.isLocalAutoSpawn === false) return true;
+  const fs = ctx.get("fs" as never) as FsHostProbeLike | undefined;
+  if (fs === undefined) return false;
+  if (fs.sameHostFs === false) return true;
+  if (
+    typeof fs.processPathFromHostPath === "function" &&
+    fs.processPathFromHostPath("/__dsh_host_probe__") === undefined
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function resolveExecAgentForSearch(
+  ctx: Context,
+  preferExecAgent?: boolean,
+): RustExecServiceLike | undefined {
+  const rustExec = ctx.get("rustExec" as never) as RustExecServiceLike | undefined;
+  if (rustExec === undefined || typeof rustExec.call !== "function") return undefined;
+  if (preferExecAgent === true || !isNativeLoaded() || isRemoteExecFs(ctx, rustExec)) {
+    return rustExec;
+  }
+  return undefined;
+}
+
+function readExecErrorCode(err: unknown): string | undefined {
+  if (typeof err !== "object" || err === null) return undefined;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
 }
 
 type SearchErrorCode =
@@ -176,6 +228,208 @@ async function resolveWorkdir(
   return workingDirectory.ensure(exec.agent, exec.signal);
 }
 
+function formatGlobResult(
+  res: NativeGlobResult,
+  input: ParsedGlobArgs,
+  workdir: string,
+  rawOutputMaxBytes: number,
+  aborted: boolean,
+): ToolExecutionResultLike {
+  if (aborted || res.status === "aborted") {
+    return searchErrorResult(
+      "SEARCH_ABORTED",
+      "glob was aborted before completion (tool timeout or caller cancellation)",
+    );
+  }
+  if (res.status === "invalid_pattern") {
+    return searchErrorResult(
+      "SEARCH_INVALID_PATTERN",
+      `glob pattern rejected by ripgrep: ${res.errorMessage ?? input.pattern}`,
+    );
+  }
+  if (res.status === "overflow") {
+    return searchErrorResult(
+      "SEARCH_RAW_OUTPUT_OVERFLOW",
+      `glob produced ${res.rawBytes} bytes of raw output, over the ${rawOutputMaxBytes}-byte cap; narrow pattern, path, or include and retry`,
+    );
+  }
+  if (res.status === "failed") {
+    const detail = res.errorMessage ? `: ${res.errorMessage}` : "";
+    return searchErrorResult("SEARCH_FAILED", `glob search failed (exit 2)${detail}`);
+  }
+
+  const root = input.path === undefined ? "." : toWorkdirRelative(input.path, workdir);
+  return {
+    isError: false,
+    content: [],
+    value: {
+      root,
+      paths: res.paths,
+      ...(res.incomplete !== undefined && res.incomplete !== null
+        ? { incomplete: res.incomplete }
+        : {}),
+    },
+  };
+}
+
+function formatGrepResult(
+  res: NativeGrepResult,
+  input: ParsedGrepArgs,
+  rawOutputMaxBytes: number,
+  aborted: boolean,
+): ToolExecutionResultLike {
+  if (aborted || res.status === "aborted") {
+    return searchErrorResult(
+      "SEARCH_ABORTED",
+      "grep was aborted before completion (tool timeout or caller cancellation)",
+    );
+  }
+  if (res.status === "invalid_pattern") {
+    return searchErrorResult(
+      "SEARCH_INVALID_PATTERN",
+      `grep pattern rejected by ripgrep: ${res.errorMessage ?? input.pattern}`,
+    );
+  }
+  if (res.status === "overflow") {
+    return searchErrorResult(
+      "SEARCH_RAW_OUTPUT_OVERFLOW",
+      `grep produced ${res.rawBytes} bytes of raw output, over the ${rawOutputMaxBytes}-byte cap; narrow pattern, path, or include and retry`,
+    );
+  }
+  if (res.status === "failed") {
+    const detail = res.errorMessage ? `: ${res.errorMessage}` : "";
+    return searchErrorResult("SEARCH_FAILED", `grep search failed (exit 2)${detail}`);
+  }
+
+  return {
+    isError: false,
+    content: [],
+    value: {
+      matches: res.matches,
+      ...(res.incomplete !== undefined && res.incomplete !== null
+        ? { incomplete: res.incomplete }
+        : {}),
+    },
+  };
+}
+
+/**
+ * Execute one `glob` call over `dsh-exec-agent` (`search.glob` RPC) without
+ * spawning a subprocess inside the execution container.
+ */
+export async function executeExecGlob(
+  ctx: Context,
+  rustExec: RustExecServiceLike,
+  exec: ToolDispatchExecutionLike,
+  rawOutputMaxBytes: number,
+  stderrMaxBytes: number,
+  threads?: number,
+): Promise<ToolExecutionResultLike | undefined> {
+  const input = tryParseGlobArgs(exec.arguments);
+  if (input === undefined) return undefined;
+
+  if (exec.signal.aborted) {
+    return searchErrorResult(
+      "SEARCH_ABORTED",
+      "glob was aborted before completion (tool timeout or caller cancellation)",
+    );
+  }
+
+  const workdir = await resolveWorkdir(ctx, exec);
+  if (exec.signal.aborted) {
+    return searchErrorResult(
+      "SEARCH_ABORTED",
+      "glob was aborted before completion (tool timeout or caller cancellation)",
+    );
+  }
+
+  try {
+    const res = await rustExec.call<NativeGlobResult>(
+      "search.glob",
+      {
+        workdir,
+        pattern: input.pattern,
+        ...(input.path !== undefined ? { path: input.path } : {}),
+        rawOutputMaxBytes,
+        stderrMaxBytes,
+        ...(threads !== undefined ? { threads } : {}),
+      },
+      exec.signal,
+    );
+    return formatGlobResult(res, input, workdir, rawOutputMaxBytes, exec.signal.aborted);
+  } catch (err) {
+    const code = readExecErrorCode(err);
+    if (exec.signal.aborted || code === "ABORTED") {
+      return searchErrorResult(
+        "SEARCH_ABORTED",
+        "glob was aborted before completion (tool timeout or caller cancellation)",
+      );
+    }
+    if (code === "PROTOCOL_ERROR") return undefined;
+    const detail = err instanceof Error ? `: ${err.message}` : "";
+    return searchErrorResult("SEARCH_FAILED", `glob search failed${detail}`);
+  }
+}
+
+/**
+ * Execute one `grep` call over `dsh-exec-agent` (`search.grep` RPC) without
+ * spawning a subprocess inside the execution container.
+ */
+export async function executeExecGrep(
+  ctx: Context,
+  rustExec: RustExecServiceLike,
+  exec: ToolDispatchExecutionLike,
+  rawOutputMaxBytes: number,
+  stderrMaxBytes: number,
+  threads?: number,
+): Promise<ToolExecutionResultLike | undefined> {
+  const input = tryParseGrepArgs(exec.arguments);
+  if (input === undefined) return undefined;
+
+  if (exec.signal.aborted) {
+    return searchErrorResult(
+      "SEARCH_ABORTED",
+      "grep was aborted before completion (tool timeout or caller cancellation)",
+    );
+  }
+
+  const workdir = await resolveWorkdir(ctx, exec);
+  if (exec.signal.aborted) {
+    return searchErrorResult(
+      "SEARCH_ABORTED",
+      "grep was aborted before completion (tool timeout or caller cancellation)",
+    );
+  }
+
+  try {
+    const res = await rustExec.call<NativeGrepResult>(
+      "search.grep",
+      {
+        workdir,
+        pattern: input.pattern,
+        ...(input.path !== undefined ? { path: input.path } : {}),
+        ...(input.include !== undefined ? { include: input.include } : {}),
+        rawOutputMaxBytes,
+        stderrMaxBytes,
+        ...(threads !== undefined ? { threads } : {}),
+      },
+      exec.signal,
+    );
+    return formatGrepResult(res, input, rawOutputMaxBytes, exec.signal.aborted);
+  } catch (err) {
+    const code = readExecErrorCode(err);
+    if (exec.signal.aborted || code === "ABORTED") {
+      return searchErrorResult(
+        "SEARCH_ABORTED",
+        "grep was aborted before completion (tool timeout or caller cancellation)",
+      );
+    }
+    if (code === "PROTOCOL_ERROR") return undefined;
+    const detail = err instanceof Error ? `: ${err.message}` : "";
+    return searchErrorResult("SEARCH_FAILED", `grep search failed${detail}`);
+  }
+}
+
 /**
  * Execute one local `glob` call via Rust N-API, returning a `ToolExecutionResult`
  * ready for `ToolExecutionPipeline.normalizeDispatchResult`, or `undefined` to
@@ -226,42 +480,7 @@ export async function executeNativeGlob(
       cancelToken,
     );
     if (res === undefined) return undefined;
-
-    if (exec.signal.aborted || res.status === "aborted") {
-      return searchErrorResult(
-        "SEARCH_ABORTED",
-        "glob was aborted before completion (tool timeout or caller cancellation)",
-      );
-    }
-    if (res.status === "invalid_pattern") {
-      return searchErrorResult(
-        "SEARCH_INVALID_PATTERN",
-        `glob pattern rejected by ripgrep: ${res.errorMessage ?? input.pattern}`,
-      );
-    }
-    if (res.status === "overflow") {
-      return searchErrorResult(
-        "SEARCH_RAW_OUTPUT_OVERFLOW",
-        `glob produced ${res.rawBytes} bytes of raw output, over the ${rawOutputMaxBytes}-byte cap; narrow pattern, path, or include and retry`,
-      );
-    }
-    if (res.status === "failed") {
-      const detail = res.errorMessage ? `: ${res.errorMessage}` : "";
-      return searchErrorResult("SEARCH_FAILED", `glob search failed (exit 2)${detail}`);
-    }
-
-    const root = input.path === undefined ? "." : toWorkdirRelative(input.path, workdir);
-    return {
-      isError: false,
-      content: [],
-      value: {
-        root,
-        paths: res.paths,
-        ...(res.incomplete !== undefined && res.incomplete !== null
-          ? { incomplete: res.incomplete }
-          : {}),
-      },
-    };
+    return formatGlobResult(res, input, workdir, rawOutputMaxBytes, exec.signal.aborted);
   } finally {
     exec.signal.removeEventListener("abort", onAbort);
   }
@@ -318,40 +537,7 @@ export async function executeNativeGrep(
       cancelToken,
     );
     if (res === undefined) return undefined;
-
-    if (exec.signal.aborted || res.status === "aborted") {
-      return searchErrorResult(
-        "SEARCH_ABORTED",
-        "grep was aborted before completion (tool timeout or caller cancellation)",
-      );
-    }
-    if (res.status === "invalid_pattern") {
-      return searchErrorResult(
-        "SEARCH_INVALID_PATTERN",
-        `grep pattern rejected by ripgrep: ${res.errorMessage ?? input.pattern}`,
-      );
-    }
-    if (res.status === "overflow") {
-      return searchErrorResult(
-        "SEARCH_RAW_OUTPUT_OVERFLOW",
-        `grep produced ${res.rawBytes} bytes of raw output, over the ${rawOutputMaxBytes}-byte cap; narrow pattern, path, or include and retry`,
-      );
-    }
-    if (res.status === "failed") {
-      const detail = res.errorMessage ? `: ${res.errorMessage}` : "";
-      return searchErrorResult("SEARCH_FAILED", `grep search failed (exit 2)${detail}`);
-    }
-
-    return {
-      isError: false,
-      content: [],
-      value: {
-        matches: res.matches,
-        ...(res.incomplete !== undefined && res.incomplete !== null
-          ? { incomplete: res.incomplete }
-          : {}),
-      },
-    };
+    return formatGrepResult(res, input, rawOutputMaxBytes, exec.signal.aborted);
   } finally {
     exec.signal.removeEventListener("abort", onAbort);
   }
@@ -367,6 +553,7 @@ export function apply(ctx: Context, config: SearchToolsConfig = {}): void {
   const rawOutputMaxBytes = config.rawOutputMaxBytes ?? DEFAULT_RAW_OUTPUT_MAX_BYTES;
   const stderrMaxBytes = config.stderrMaxBytes ?? DEFAULT_STDERR_MAX_BYTES;
   const threads = config.threads;
+  const preferExecAgent = config.preferExecAgent;
 
   ctx.inject(["tools" as never], (branch: Context) => {
     const off = (
@@ -382,6 +569,30 @@ export function apply(ctx: Context, config: SearchToolsConfig = {}): void {
     ).on("tools/execute", async (exec, next) => {
       if (exec.name !== "glob" && exec.name !== "grep") return next();
       if (exec.host !== undefined) return next();
+
+      const rustExec = resolveExecAgentForSearch(branch, preferExecAgent);
+      if (rustExec !== undefined) {
+        const handled =
+          exec.name === "glob"
+            ? await executeExecGlob(
+                branch,
+                rustExec,
+                exec,
+                rawOutputMaxBytes,
+                stderrMaxBytes,
+                threads,
+              )
+            : await executeExecGrep(
+                branch,
+                rustExec,
+                exec,
+                rawOutputMaxBytes,
+                stderrMaxBytes,
+                threads,
+              );
+        return handled ?? next();
+      }
+
       if (!isNativeLoaded()) return next();
 
       const handled =
