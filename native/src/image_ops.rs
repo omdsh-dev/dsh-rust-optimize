@@ -1107,7 +1107,7 @@ mod tests {
     ) -> std::result::Result<Vec<u8>, String> {
         let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
         let mut state: u32 = 0x2545_f491;
-        for chunk in pixels.chunks_exact_mut(4) {
+        for chunk in pixels.as_chunks_mut::<4>().0 {
             for ch in &mut chunk[0..3] {
                 state ^= state << 13;
                 state ^= state >> 17;
