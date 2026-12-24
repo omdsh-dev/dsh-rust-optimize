@@ -379,6 +379,12 @@ fn capture_file_inner(
         Err(err) if err.kind() == ErrorKind::IsADirectory => {
             return Ok(None);
         }
+        Err(err)
+            if err.kind() == ErrorKind::PermissionDenied
+                && fs::metadata(path).is_ok_and(|m| m.is_dir()) =>
+        {
+            return Ok(None);
+        }
         Err(err) => return Err(err),
     };
     let meta = file.metadata()?;
@@ -1658,17 +1664,9 @@ mod tests {
         // Linked worktree resolves commondir -> main repo objects
         let wt_parent = make_temp_dir("wt")?;
         let wt = wt_parent.join("linked");
-        run_git(
-            &repo,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "wt-branch",
-                &wt.to_string_lossy(),
-            ],
-        )?;
+        let wt_str = wt.to_string_lossy();
+        let wt_arg = wt_str.strip_prefix(r"\\?\").unwrap_or(&wt_str);
+        run_git(&repo, &["worktree", "add", "-q", "-b", "wt-branch", wt_arg])?;
         let Some(wt_info) = locate_git_workspace_inner(&wt) else {
             return Err(std::io::Error::other("expected worktree workspace"));
         };
