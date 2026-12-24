@@ -243,10 +243,25 @@ fn resolve_git_common_dir(git_dir: &Path) -> PathBuf {
             } else {
                 git_dir.join(candidate)
             };
-            return fs::canonicalize(&joined).unwrap_or_else(|_| normalize_lexical(&joined));
+            return canonicalize_clean(&joined).unwrap_or_else(|_| normalize_lexical(&joined));
         }
     }
     git_dir.to_path_buf()
+}
+
+fn canonicalize_clean(path: &Path) -> std::io::Result<PathBuf> {
+    let canon = fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        let s = canon.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return Ok(PathBuf::from(format!(r"\\{rest}")));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Ok(canon)
 }
 
 fn normalize_rel_posix(path: &Path, root: &Path) -> Option<String> {
@@ -305,16 +320,16 @@ fn write_content_addressed_capture(captures_dir: &Path, bytes: &[u8]) -> std::io
 }
 
 fn locate_git_workspace_inner(cwd: &Path) -> Option<NativeWorkspaceRepoInfo> {
-    let mut dir = fs::canonicalize(cwd).ok()?;
+    let mut dir = canonicalize_clean(cwd).ok()?;
     loop {
         let dot_git = dir.join(".git");
         if let Ok(meta) = fs::metadata(&dot_git) {
             if meta.is_dir() && dot_git.join("HEAD").exists() {
-                let git_dir = fs::canonicalize(&dot_git).unwrap_or(dot_git);
+                let git_dir = canonicalize_clean(&dot_git).unwrap_or(dot_git);
                 let common_dir = resolve_git_common_dir(&git_dir);
                 let objects_dir = common_dir.join("objects");
-                let objects_dir = fs::canonicalize(&objects_dir).unwrap_or(objects_dir);
-                let root = fs::canonicalize(&dir).unwrap_or(dir);
+                let objects_dir = canonicalize_clean(&objects_dir).unwrap_or(objects_dir);
+                let root = canonicalize_clean(&dir).unwrap_or(dir);
                 return Some(NativeWorkspaceRepoInfo {
                     root: root.to_string_lossy().into_owned(),
                     git_dir: git_dir.to_string_lossy().into_owned(),
@@ -331,13 +346,14 @@ fn locate_git_workspace_inner(cwd: &Path) -> Option<NativeWorkspaceRepoInfo> {
                         } else {
                             dir.join(raw_path)
                         };
-                        let git_dir = fs::canonicalize(&resolved)
+                        let git_dir = canonicalize_clean(&resolved)
                             .unwrap_or_else(|_| normalize_lexical(&resolved));
                         if git_dir.join("HEAD").exists() {
                             let common_dir = resolve_git_common_dir(&git_dir);
                             let objects_dir = common_dir.join("objects");
-                            let objects_dir = fs::canonicalize(&objects_dir).unwrap_or(objects_dir);
-                            let root = fs::canonicalize(&dir).unwrap_or(dir);
+                            let objects_dir =
+                                canonicalize_clean(&objects_dir).unwrap_or(objects_dir);
+                            let root = canonicalize_clean(&dir).unwrap_or(dir);
                             return Some(NativeWorkspaceRepoInfo {
                                 root: root.to_string_lossy().into_owned(),
                                 git_dir: git_dir.to_string_lossy().into_owned(),
@@ -1620,7 +1636,7 @@ mod tests {
             std::process::id()
         ));
         fs::create_dir_all(&dir)?;
-        fs::canonicalize(&dir)
+        canonicalize_clean(&dir)
     }
 
     fn run_git(cwd: &Path, args: &[&str]) -> std::io::Result<()> {
