@@ -30,10 +30,13 @@ import type {
 import { sessionFormatCatalog } from "@deepseek-ai/dsh-session-format-catalog";
 import SessionPersistence, {
   type SessionAccess,
+  type SessionDeletionReservation,
   type SessionHandle,
+  type SessionPersistenceCapabilities,
   type SessionPersistenceCreateOptions,
   type SessionPersistenceListOptions,
   type SessionPersistenceOpenOptions,
+  type SessionPersistenceReserveDeletionOptions,
   type SessionPersistenceSnapshot,
   type SessionPersistenceStatOptions,
 } from "@deepseek-ai/dsh-session-persistence";
@@ -492,6 +495,8 @@ export default class RustSqlitePersistence extends SessionPersistence {
 
   /** Ready promise for the isolated upstream `SqliteSessionPersistence` instance. */
   readonly innerReady: Promise<SqliteSessionPersistenceLike>;
+  /** Resolved inner SQLite backend for synchronous capability queries. */
+  private innerInstance?: SqliteSessionPersistenceLike;
 
   /**
    * @param ctx - owning Cordis plugin context.
@@ -520,6 +525,7 @@ export default class RustSqlitePersistence extends SessionPersistence {
         throw new Error("session-persistence-sqlite-rust: upstream SQLite backend did not register");
       }
       restoreEncodeBatch = installFastSqliteEncodeBatch(inner, configuredCompression);
+      this.innerInstance = inner;
       return inner;
     });
 
@@ -596,5 +602,18 @@ export default class RustSqlitePersistence extends SessionPersistence {
   /** Reclaim unused SQLite pages and truncate the WAL via the upstream SQLite provider. */
   async compactStorage(): Promise<SqliteStorageCompaction> {
     return (await this.innerReady).compactStorage();
+  }
+
+  /** Report optional backend capabilities (SQLite persistence does not support deletion). */
+  capabilities(): SessionPersistenceCapabilities {
+    return this.innerInstance?.capabilities?.() ?? { delete: false };
+  }
+
+  /** Delegate deletion reservation to upstream SQLite backend (refuses with SESSION_DELETE_UNSUPPORTED). */
+  async reserveDeletion(
+    id: SessionId,
+    options?: SessionPersistenceReserveDeletionOptions,
+  ): Promise<SessionDeletionReservation> {
+    return (await this.innerReady).reserveDeletion(id, options);
   }
 }

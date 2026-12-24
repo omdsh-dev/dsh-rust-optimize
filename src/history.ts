@@ -125,12 +125,15 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.inject(
     ["sessionController", "sessionPersistence", "sessionProjections", "sessions"],
     (branch: Context) => {
-      const controller = branch.sessionController as SessionController;
+      const controller = branch.sessionController as SessionController & {
+        page?: SessionController["events"];
+      };
       const window = new HistoryWindow(branch, resolved);
       const streams = resolveControllerStreamsListener(controller);
 
       const originalFollow = controller.follow.bind(controller);
-      const originalPage = controller.page.bind(controller);
+      const originalPage =
+        typeof controller.page === "function" ? controller.page.bind(controller) : undefined;
       const originalEvents =
         typeof controller.events === "function" ? controller.events.bind(controller) : undefined;
       const originalProjections = controller.projections.bind(controller);
@@ -156,13 +159,16 @@ export function apply(ctx: Context, config: Config = {}): void {
           );
         },
       );
-      const restorePage = replaceControllerMethod(
-        controller,
-        "page",
-        function (request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
-          return fastPage(branch, window, request, signal, originalPage);
-        },
-      );
+      const restorePage =
+        originalPage === undefined
+          ? () => {}
+          : replaceControllerMethod(
+              controller,
+              "page",
+              function (request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
+                return fastPage(branch, window, request, signal, originalPage);
+              },
+            );
       const restoreEvents =
         originalEvents === undefined
           ? () => {}

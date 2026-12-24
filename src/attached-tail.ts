@@ -384,9 +384,17 @@ export function unwrapTarget<T extends object>(value: T): T {
   return current as T;
 }
 
+export type SessionControllerPatchable = SessionController & {
+  page?: SessionController["events"];
+};
+
 export function replaceControllerMethod<
   K extends "follow" | "page" | "events" | "projections" | "list",
->(target: SessionController, method: K, value: SessionController[K]): () => void {
+>(
+  target: SessionControllerPatchable,
+  method: K,
+  value: SessionControllerPatchable[K],
+): () => void {
   return replaceMethod(unwrapTarget(target), method, value);
 }
 

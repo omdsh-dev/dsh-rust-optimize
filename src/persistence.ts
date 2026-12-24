@@ -18,10 +18,13 @@ import type { SessionHeader, SessionId } from "@deepseek-ai/dsh-session";
 import Schema from "@deepseek-ai/schemastery";
 import SessionPersistence, {
   type SessionAccess,
+  type SessionDeletionReservation,
   type SessionHandle,
+  type SessionPersistenceCapabilities,
   type SessionPersistenceCreateOptions,
   type SessionPersistenceListOptions,
   type SessionPersistenceOpenOptions,
+  type SessionPersistenceReserveDeletionOptions,
   type SessionPersistenceSnapshot,
   type SessionPersistenceStatOptions,
 } from "@deepseek-ai/dsh-session-persistence";
@@ -83,6 +86,8 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
   /** Plain properties: readable through the cordis proxy, unlike `#` fields. */
   readonly listSettings: { indexPath: string; corpusRoot: string };
   readonly innerReady: Promise<JsonlSessionPersistence>;
+  /** Resolved inner JSONL backend for synchronous capability queries. */
+  private innerInstance?: JsonlSessionPersistence;
   /** Unmaterialized `create()` snapshots tracked until flushed/appended/closed or seen on disk. */
   readonly pendingCreates = new Map<string, Row>();
 
@@ -109,6 +114,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       if (inner === undefined)
         throw new Error("session-optimize: upstream JSONL backend did not register");
       installFastJsonlPersistBatch(inner, { compression: config.compression });
+      this.innerInstance = inner;
       return inner;
     });
     // Disposed after this wrapper (effects unwind last-in-first-out), so handles
@@ -248,6 +254,53 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       state.lastWalk = undefined;
       state.lastNativeDiff = undefined;
     }
+  }
+
+  /** Report optional backend capabilities (JSONL supports deletion in DSH >=0.4.0). */
+  capabilities(): SessionPersistenceCapabilities {
+    return this.innerInstance?.capabilities?.() ?? { delete: true };
+  }
+
+  /**
+   * Reserve a stored Session for deletion via the upstream JSONL backend and
+   * evict it from the derived index once deletion completes.
+   */
+  async reserveDeletion(
+    id: SessionId,
+    options?: SessionPersistenceReserveDeletionOptions,
+  ): Promise<SessionDeletionReservation> {
+    const inner = await this.innerReady;
+    const reservation = await inner.reserveDeletion(id, options);
+    const evictFromIndex = (): void => {
+      this.pendingCreates.delete(id);
+      const state = stateFor(this.indexKey);
+      state.catalogCheckedAt = undefined;
+      state.listCheckedAt = undefined;
+      state.lastWalk = undefined;
+      state.lastNativeDiff = undefined;
+      const nativeStore = openNativeIndex(this.listSettings.indexPath, state);
+      if (nativeStore !== undefined) {
+        try {
+          nativeStore.upsertSingleSync(id, null, null, null);
+        } catch {
+          // Non-fatal: cache refreshes on the next listing.
+        }
+      } else if (state.rows?.has(id) || state.identities?.has(id)) {
+        persistSingleRow(this.listSettings.indexPath, state, id, undefined, undefined);
+      }
+    };
+    return {
+      async delete(): Promise<void> {
+        await reservation.delete();
+        evictFromIndex();
+      },
+      async release(): Promise<void> {
+        await reservation.release();
+      },
+      async [Symbol.asyncDispose](): Promise<void> {
+        await reservation[Symbol.asyncDispose]();
+      },
+    };
   }
 
   /** Merge unmaterialized `create()` entries into a listing without duplicating persisted ids. */
