@@ -1,6 +1,6 @@
 {
   "name": "dsh-rust-optimize",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "High-performance Rust N-API acceleration engine, out-of-process exec agent, and drop-in DSH optimization plugins (projcache, persistence, persistence-sqlite, query, history, search-tools, subprocess, file-reference, workspace-files, workspace-changes, attachment-image, exec-*) for DeepSeek Harness (DSH)",
   "license": "Apache-2.0",
   "publishConfig": {

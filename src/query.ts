@@ -50,13 +50,17 @@ import z from "@deepseek-ai/schemastery";
 import {
   createNativeColdCache,
   createNativeSessionSearchEngine,
+  nativeTrimAllocator,
   type NativeColdCacheHandle,
   type NativeColdCacheStats,
 } from "./native.ts";
+import { estimateEventsV8Bytes } from "./cold-memo.ts";
 import { NativeSearchAdapter } from "./native-search.ts";
 
 /** Default off-heap Zstandard-compressed cold observation cache budget (64 MiB). */
 export const DEFAULT_COLD_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const DEFAULT_HOT_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const DEFAULT_HOT_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 
 // Schemastery has no schema composition, so the base provider's fields are
 // restated here. They are part of the mounted row's config contract; a change
@@ -103,6 +107,20 @@ export const Config = z.object({
     .min(0)
     .max(Number.MAX_SAFE_INTEGER)
     .default(DEFAULT_COLD_CACHE_MAX_BYTES),
+  /** Max total estimated V8 heap bytes kept in `hotPreparedCache` (`0` disables byte cap). */
+  hotCacheMaxBytes: z
+    .number()
+    .step(1)
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_HOT_CACHE_MAX_BYTES),
+  /** Max estimated V8 heap bytes for a single entry retained in `hotPreparedCache` after release. */
+  hotCacheMaxEntryBytes: z
+    .number()
+    .step(1)
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(DEFAULT_HOT_CACHE_MAX_ENTRY_BYTES),
 });
 
 /** The extended loader configuration. */
@@ -110,6 +128,8 @@ export interface OptimizeConfig extends SqliteConfig {
   readonly includeSubagents?: boolean;
   readonly hideArchived?: boolean;
   readonly coldCacheMaxBytes?: number;
+  readonly hotCacheMaxBytes?: number;
+  readonly hotCacheMaxEntryBytes?: number;
 }
 
 interface RowFilter {
@@ -123,6 +143,7 @@ interface HotPreparedEntry {
   readonly revision: SessionPersistenceRevision;
   readonly data: ReadonlySessionData;
   readonly events: readonly SessionEvent[];
+  readonly estimatedBytes: number;
   refs: number;
 }
 
@@ -140,6 +161,9 @@ export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
   /** Bounded hot V8-heap LRU cache paired with the off-heap Rust cold cache. */
   private readonly hotPreparedCache = new Map<SessionId, HotPreparedEntry>();
   private readonly hotCacheCapacity: number;
+  private readonly hotCacheMaxBytes: number;
+  private readonly hotCacheMaxEntryBytes: number;
+  private hotCacheEstimatedBytes = 0;
 
   /**
    * @param ctx - owning plugin context.
@@ -152,6 +176,9 @@ export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
       hideArchived: config.hideArchived ?? true,
     };
     this.hotCacheCapacity = this.config.preparedSessionCacheSize;
+    this.hotCacheMaxBytes = config.hotCacheMaxBytes ?? DEFAULT_HOT_CACHE_MAX_BYTES;
+    this.hotCacheMaxEntryBytes =
+      config.hotCacheMaxEntryBytes ?? DEFAULT_HOT_CACHE_MAX_ENTRY_BYTES;
     const coldBudget = config.coldCacheMaxBytes ?? DEFAULT_COLD_CACHE_MAX_BYTES;
     this.coldCache = coldBudget > 0 ? createNativeColdCache(coldBudget) : undefined;
 
@@ -180,6 +207,14 @@ export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
   /** @returns off-heap Rust cold cache statistics, or undefined when inactive. */
   get coldCacheStats(): NativeColdCacheStats | undefined {
     return this.coldCache?.stats();
+  }
+
+  /** @returns current V8 hotPreparedCache occupancy for diagnostics and tests. */
+  get hotCacheStats(): { readonly entries: number; readonly estimatedBytes: number } {
+    return {
+      entries: this.hotPreparedCache.size,
+      estimatedBytes: this.hotCacheEstimatedBytes,
+    };
   }
 
   /** Initialize projections and eagerly open only the active search backend when `openAt === "startup"`. */
@@ -219,6 +254,7 @@ export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
 
   override async close(): Promise<void> {
     this.hotPreparedCache.clear();
+    this.hotCacheEstimatedBytes = 0;
     this.coldCache?.clear();
     if (this.nativeSearch !== undefined) {
       await this.nativeSearch.close();
@@ -427,13 +463,15 @@ export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
         },
         sessionData,
       );
+      // eslint-disable-next-line @typescript-eslint/no-deprecated
+      const events = data.snapshotEvents();
       entry = {
         persistedEventCount: SessionLogOffset(rawEvents.length),
         persistenceIdentity: persistence.identity,
         revision: snapshot.revision,
         data,
-        // eslint-disable-next-line @typescript-eslint/no-deprecated
-        events: data.snapshotEvents(),
+        events,
+        estimatedBytes: estimateEventsV8Bytes(events),
         refs: 0,
       };
       this.storeHotEntry(sessionId, entry);
@@ -476,18 +514,58 @@ export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
   }
 
   private storeHotEntry(sessionId: SessionId, entry: HotPreparedEntry): void {
-    this.hotPreparedCache.delete(sessionId);
+    const existing = this.hotPreparedCache.get(sessionId);
+    if (existing !== undefined) {
+      this.hotCacheEstimatedBytes = Math.max(
+        0,
+        this.hotCacheEstimatedBytes - existing.estimatedBytes,
+      );
+      this.hotPreparedCache.delete(sessionId);
+    }
     this.hotPreparedCache.set(sessionId, entry);
+    this.hotCacheEstimatedBytes += entry.estimatedBytes;
     this.evictHotPastCapacity(entry);
   }
 
   private evictHotPastCapacity(keep?: HotPreparedEntry): void {
-    if (this.hotPreparedCache.size <= this.hotCacheCapacity) return;
-    for (const [id, candidate] of this.hotPreparedCache) {
-      if (candidate === keep || candidate.refs > 0) continue;
-      this.hotPreparedCache.delete(id);
-      if (this.hotPreparedCache.size <= this.hotCacheCapacity) return;
+    let evictedLarge = false;
+    // 1. Always evict unreferenced oversized entries immediately so huge cold
+    //    sessions stay strictly in off-heap Rust Zstd cache rather than V8.
+    if (this.hotCacheMaxEntryBytes > 0) {
+      for (const [id, candidate] of this.hotPreparedCache) {
+        if (candidate === keep || candidate.refs > 0) continue;
+        if (candidate.estimatedBytes > this.hotCacheMaxEntryBytes) {
+          this.hotPreparedCache.delete(id);
+          this.hotCacheEstimatedBytes = Math.max(
+            0,
+            this.hotCacheEstimatedBytes - candidate.estimatedBytes,
+          );
+          evictedLarge = true;
+        }
+      }
     }
+    // 2. Enforce both count and total estimated V8 byte budgets (LRU order).
+    const overBudget = (): boolean =>
+      this.hotPreparedCache.size > this.hotCacheCapacity ||
+      (this.hotCacheMaxBytes > 0 && this.hotCacheEstimatedBytes > this.hotCacheMaxBytes);
+    if (overBudget()) {
+      for (const [id, candidate] of this.hotPreparedCache) {
+        if (candidate === keep || candidate.refs > 0) continue;
+        this.hotPreparedCache.delete(id);
+        this.hotCacheEstimatedBytes = Math.max(
+          0,
+          this.hotCacheEstimatedBytes - candidate.estimatedBytes,
+        );
+        if (
+          this.hotCacheMaxEntryBytes > 0 &&
+          candidate.estimatedBytes > this.hotCacheMaxEntryBytes
+        ) {
+          evictedLarge = true;
+        }
+        if (!overBudget()) break;
+      }
+    }
+    if (evictedLarge) nativeTrimAllocator();
   }
 
   private buildHotLease(

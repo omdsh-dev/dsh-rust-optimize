@@ -39,6 +39,16 @@ import {
   type NativeIndexUpsert,
   type NativeSessionIndexStoreHandle,
 } from "./native.ts";
+import {
+  BoundedColdLogMemo,
+  DEFAULT_COLD_MEMO_LARGE_HANDOFF_TTL_MS,
+  DEFAULT_COLD_MEMO_MAX_V8_BYTES,
+  DEFAULT_COLD_MEMO_MAX_V8_ENTRIES,
+  DEFAULT_COLD_MEMO_MAX_V8_EVENTS,
+  DEFAULT_COLD_MEMO_TTL_MS,
+  installBoundedColdLogMemo,
+  type ColdLogMemoStats,
+} from "./cold-memo.ts";
 import { installFastJsonlPersistBatch } from "./persistence-sqlite.ts";
 import {
   SKIPPED_ARTIFACT_SIZE,
@@ -68,6 +78,16 @@ export const Config = Schema.object({
   indexPath: Schema.string().required(),
   /** Absolute session-corpus root; normally equals `root`. */
   corpusRoot: Schema.string().required(),
+  /** Max estimated V8 heap bytes per ordinary entry in `coldLogMemo` (default 2 MiB). */
+  coldMemoMaxV8Bytes: Schema.natural().default(DEFAULT_COLD_MEMO_MAX_V8_BYTES),
+  /** Max event count per ordinary entry in `coldLogMemo` (default 1000). */
+  coldMemoMaxV8Events: Schema.natural().default(DEFAULT_COLD_MEMO_MAX_V8_EVENTS),
+  /** Max ordinary entries kept in `coldLogMemo` (default 2). */
+  coldMemoMaxV8Entries: Schema.natural().default(DEFAULT_COLD_MEMO_MAX_V8_ENTRIES),
+  /** Idle TTL in ms for ordinary `coldLogMemo` entries (default 30000; 0 disables). */
+  coldMemoTtlMs: Schema.natural().default(DEFAULT_COLD_MEMO_TTL_MS),
+  /** Short handoff TTL in ms for oversized cold logs (default 5000; 0 rejects immediately). */
+  coldMemoLargeHandoffTtlMs: Schema.natural().default(DEFAULT_COLD_MEMO_LARGE_HANDOFF_TTL_MS),
 });
 
 /** Loader config for {@link IndexedJsonlPersistence}. */
@@ -77,6 +97,11 @@ export interface IndexedJsonlPersistenceConfig {
   readonly listConcurrency?: number;
   readonly indexPath: string;
   readonly corpusRoot: string;
+  readonly coldMemoMaxV8Bytes?: number;
+  readonly coldMemoMaxV8Events?: number;
+  readonly coldMemoMaxV8Entries?: number;
+  readonly coldMemoTtlMs?: number;
+  readonly coldMemoLargeHandoffTtlMs?: number;
 }
 
 export default class IndexedJsonlPersistence extends SessionPersistence {
@@ -88,6 +113,8 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
   readonly innerReady: Promise<JsonlSessionPersistence>;
   /** Resolved inner JSONL backend for synchronous capability queries. */
   private innerInstance?: JsonlSessionPersistence;
+  /** Bounded V8/TTL cold-log memo replacing upstream's unbounded-byte `coldLogMemo`. */
+  private coldMemo?: BoundedColdLogMemo<SessionId, unknown>;
   /** Unmaterialized `create()` snapshots tracked until flushed/appended/closed or seen on disk. */
   readonly pendingCreates = new Map<string, Row>();
 
@@ -109,11 +136,21 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       ...(config.compression === undefined ? {} : { compression: config.compression }),
       ...(config.listConcurrency === undefined ? {} : { listConcurrency: config.listConcurrency }),
     });
+    let disposeColdMemo: (() => void) | undefined;
     this.innerReady = fiber.await().then(() => {
       const inner = isolated.get("sessionPersistence") as JsonlSessionPersistence | undefined;
       if (inner === undefined)
         throw new Error("session-optimize: upstream JSONL backend did not register");
       installFastJsonlPersistBatch(inner, { compression: config.compression });
+      const installed = installBoundedColdLogMemo<SessionId, unknown>(inner, {
+        maxV8Bytes: config.coldMemoMaxV8Bytes,
+        maxV8Events: config.coldMemoMaxV8Events,
+        maxV8Entries: config.coldMemoMaxV8Entries,
+        ttlMs: config.coldMemoTtlMs,
+        largeHandoffTtlMs: config.coldMemoLargeHandoffTtlMs,
+      });
+      this.coldMemo = installed.memo;
+      disposeColdMemo = installed.dispose;
       this.innerInstance = inner;
       return inner;
     });
@@ -121,6 +158,9 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     // opened through the inner backend are released before it goes away.
     ctx.effect(
       () => () => {
+        disposeColdMemo?.();
+        disposeColdMemo = undefined;
+        this.coldMemo = undefined;
         void fiber.dispose().catch((error: unknown) => {
           console.error(
             "[session-optimize] inner JSONL backend dispose failed:",
@@ -159,6 +199,11 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
   /** @returns index counters for diagnostics and probes. */
   get indexStats(): { listed: number; refreshed: number; fellBack: number; cachedRows: number } {
     return statsFor(this.indexKey);
+  }
+
+  /** @returns bounded cold-log memo statistics, or undefined before inner init. */
+  get coldMemoStats(): ColdLogMemoStats | undefined {
+    return this.coldMemo?.stats();
   }
 
   /** @param header - new Session header. @param options - backend create options. */
